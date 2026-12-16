@@ -1,12 +1,19 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type EntityManager, Repository } from 'typeorm';
+import { DataSource, type EntityManager, Repository } from 'typeorm';
 import { Bureau } from './entities/bureau.entity.js';
+import { BureauDocument } from './entities/bureau-document.entity.js';
 import { UpdateBureauDto } from './dto/update-bureau.dto.js';
+import { ApplyBureauDto } from './dto/apply-bureau.dto.js';
 import { VerificationStatus } from './enums/verification-status.enum.js';
+import { DocumentType } from './enums/document-type.enum.js';
+import { User } from '../user/entities/user.entity.js';
+import { UserRole } from '../user/enums/user-role.enum.js';
 
-// Data yang WAJIB ada jika profil dibuat lewat PATCH (khusus akun Biro lama yang
-// mendaftar sebelum profil dibuat otomatis saat register).
 const REQUIRED_ON_CREATE = ['companyName', 'companyPhone'] as const;
 
 export interface InitialBureauProfile {
@@ -20,10 +27,9 @@ export class BureausService {
   constructor(
     @InjectRepository(Bureau)
     private readonly bureauRepository: Repository<Bureau>,
+    private readonly dataSource: DataSource,
   ) {}
 
-  // Dipanggil saat Biro mendaftar (di dalam transaction yang sama dengan pembuatan akun):
-  // nama perusahaan = users.name, no perusahaan = users.phone (PRD FR-A02).
   async createInitialProfile(
     data: InitialBureauProfile,
     manager?: EntityManager,
@@ -35,11 +41,9 @@ export class BureausService {
     );
   }
 
-  // Menampilkan profil biro milik user yang login
   async findMyProfile(userId: string) {
     const bureau = await this.bureauRepository.findOneBy({ userId });
 
-    // Akun Biro lama yang belum punya profil -> arahkan UI ke form "Lengkapi Profil"
     if (!bureau) {
       return {
         profileComplete: false,
@@ -47,21 +51,20 @@ export class BureausService {
       };
     }
 
-    // Profil dianggap lengkap jika alamat dan kota sudah diisi
     return { profileComplete: !!bureau.address && !!bureau.city, ...bureau };
   }
 
-  // Mengubah profil perusahaan (atau membuatnya untuk akun Biro lama)
-  async saveMyProfile(userId: string, updateBureauDto: UpdateBureauDto): Promise<Bureau> {
+  async saveMyProfile(
+    userId: string,
+    updateBureauDto: UpdateBureauDto,
+  ): Promise<Bureau> {
     const existing = await this.bureauRepository.findOneBy({ userId });
 
-    // Sudah punya profil -> ubah sebagian
     if (existing) {
       const updated = this.bureauRepository.merge(existing, updateBureauDto);
       return await this.bureauRepository.save(updated);
     }
 
-    // Belum punya profil -> buat baru, pastikan data wajib lengkap
     const missing = REQUIRED_ON_CREATE.filter((field) => !updateBureauDto[field]);
     if (missing.length > 0) {
       throw new BadRequestException(
@@ -80,5 +83,102 @@ export class BureausService {
 
   async findByUserId(userId: string): Promise<Bureau | null> {
     return await this.bureauRepository.findOneBy({ userId });
+  }
+
+  async applyBureau(
+    userId: string,
+    dto: ApplyBureauDto,
+    files: {
+      nibDocument?: Express.Multer.File[];
+      npwpDocument?: Express.Multer.File[];
+      picKtpDocument?: Express.Multer.File[];
+      siupDocument?: Express.Multer.File[];
+    },
+  ): Promise<Bureau> {
+    const nibFile = files?.nibDocument?.[0];
+    const npwpFile = files?.npwpDocument?.[0];
+    const ktpFile = files?.picKtpDocument?.[0];
+    const siupFile = files?.siupDocument?.[0];
+
+    if (!nibFile || !npwpFile || !ktpFile || !siupFile) {
+      throw new BadRequestException(
+        'Keempat dokumen wajib diunggah: NIB, NPWP, KTP Penanggung Jawab, dan SIUP.',
+      );
+    }
+
+    return await this.dataSource.transaction(async (manager) => {
+      const userRepo = manager.getRepository(User);
+      const bureauRepo = manager.getRepository(Bureau);
+      const docRepo = manager.getRepository(BureauDocument);
+
+      const user = await userRepo.findOne({ where: { id: userId } });
+      if (!user) {
+        throw new NotFoundException('User tidak ditemukan');
+      }
+
+      let bureau = await bureauRepo.findOne({ where: { userId } });
+
+      if (bureau?.verificationStatus === VerificationStatus.VERIFIED) {
+        throw new BadRequestException(
+          'Akun Anda sudah terdaftar sebagai Biro terverifikasi.',
+        );
+      }
+
+      if (bureau?.verificationStatus === VerificationStatus.PENDING) {
+        throw new BadRequestException(
+          'Pengajuan Anda sedang dalam proses verifikasi Admin.',
+        );
+      }
+
+      const bureauPayload: Partial<Bureau> = {
+        userId,
+        companyName: dto.companyName,
+        companyPhone: dto.companyPhone,
+        address: dto.address,
+        city: dto.city,
+        description: dto.description ?? null,
+        verificationStatus: VerificationStatus.PENDING,
+        verificationNote: null,
+      };
+
+      if (bureau) {
+        bureau = bureauRepo.merge(bureau, bureauPayload);
+      } else {
+        bureau = bureauRepo.create(bureauPayload);
+      }
+
+      const savedBureau = await bureauRepo.save(bureau);
+
+      const docsToSave: Array<{ docType: DocumentType; file: Express.Multer.File }> = [
+        { docType: DocumentType.NIB, file: nibFile },
+        { docType: DocumentType.NPWP, file: npwpFile },
+        { docType: DocumentType.KTP_PJ, file: ktpFile },
+        { docType: DocumentType.SIUP, file: siupFile },
+      ];
+
+      for (const item of docsToSave) {
+        let doc = await docRepo.findOne({
+          where: { bureauId: savedBureau.id, docType: item.docType },
+        });
+
+        if (doc) {
+          doc.filePath = `bureaus/${item.file.filename}`;
+        } else {
+          doc = docRepo.create({
+            bureauId: savedBureau.id,
+            docType: item.docType,
+            filePath: `bureaus/${item.file.filename}`,
+          });
+        }
+        await docRepo.save(doc);
+      }
+
+      if (user.role === UserRole.WISATAWAN) {
+        user.role = UserRole.BIRO;
+        await userRepo.save(user);
+      }
+
+      return savedBureau;
+    });
   }
 }

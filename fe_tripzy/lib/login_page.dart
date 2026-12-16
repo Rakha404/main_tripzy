@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'services/auth_service.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -17,6 +18,46 @@ class _LoginPageState extends State<LoginPage> {
   // State untuk visibilitas password & checkbox
   bool _obscurePassword = true;
   bool _rememberMe = false;
+
+  // --- POSISI PENEMPATAN CONTROLLER & AUTH SERVICE ---
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _authService = AuthService();
+  bool _isLoading = false;
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleLogin() async {
+    final email = _emailController.text.trim();
+    final password = _passwordController.text;
+
+    if (email.isEmpty || password.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Email dan kata sandi wajib diisi')),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      await _authService.login(email, password);
+      if (!mounted) return;
+      Navigator.pushNamedAndRemoveUntil(context, '/dashboard', (route) => false);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.toString()), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+  // ----------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +80,7 @@ class _LoginPageState extends State<LoginPage> {
             ),
             children: [
               TextSpan(
-                text: ' •', // Titik oranye
+                text: ' •',
                 style: TextStyle(color: accentColor, fontSize: 20),
               ),
             ],
@@ -72,7 +113,7 @@ class _LoginPageState extends State<LoginPage> {
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
-                    Icons.explore, // Ikon kompas
+                    Icons.explore,
                     size: 32,
                     color: primaryColor,
                   ),
@@ -86,7 +127,7 @@ class _LoginPageState extends State<LoginPage> {
                     decoration: BoxDecoration(
                       color: accentColor,
                       shape: BoxShape.circle,
-                      border: Border.all(color: bgColor, width: 2), // Efek outline putih
+                      border: Border.all(color: bgColor, width: 2),
                     ),
                   ),
                 ),
@@ -158,6 +199,8 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
+                    controller: _emailController, // <-- Terpasang di sini
+                    keyboardType: TextInputType.emailAddress,
                     decoration: InputDecoration(
                       hintText: 'contoh: traveler@email.com',
                       hintStyle: const TextStyle(color: Colors.grey, fontSize: 14),
@@ -167,7 +210,7 @@ class _LoginPageState extends State<LoginPage> {
                       contentPadding: const EdgeInsets.symmetric(vertical: 16),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none, // Tanpa border tegas
+                        borderSide: BorderSide.none,
                       ),
                     ),
                   ),
@@ -180,6 +223,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
+                    controller: _passwordController, // <-- Terpasang di sini
                     obscureText: _obscurePassword,
                     decoration: InputDecoration(
                       hintText: 'Masukkan kata sandi',
@@ -247,7 +291,7 @@ class _LoginPageState extends State<LoginPage> {
                             color: primaryColor,
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
-                            decoration: TextDecoration.underline, // Garis bawah
+                            decoration: TextDecoration.underline,
                           ),
                         ),
                       ),
@@ -260,9 +304,7 @@ class _LoginPageState extends State<LoginPage> {
                     width: double.infinity,
                     height: 52,
                     child: ElevatedButton(
-                      onPressed: () {
-                        Navigator.pushNamed(context, '/dashboard');
-                      },
+                      onPressed: _isLoading ? null : _handleLogin, // <-- Memanggil _handleLogin
                       style: ElevatedButton.styleFrom(
                         backgroundColor: primaryColor,
                         shape: RoundedRectangleBorder(
@@ -270,21 +312,30 @@ class _LoginPageState extends State<LoginPage> {
                         ),
                         elevation: 0,
                       ),
-                      child: const Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            'Masuk ke Akun',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                      child: _isLoading
+                          ? const SizedBox(
+                              height: 22,
+                              width: 22,
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2.5,
+                              ),
+                            )
+                          : const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  'Masuk ke Akun',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                SizedBox(width: 8),
+                                Icon(Icons.arrow_forward, color: Colors.white, size: 20),
+                              ],
                             ),
-                          ),
-                          SizedBox(width: 8),
-                          Icon(Icons.arrow_forward, color: Colors.white, size: 20),
-                        ],
-                      ),
                     ),
                   ),
                 ],

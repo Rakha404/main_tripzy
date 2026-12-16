@@ -11,24 +11,19 @@ import { isSwaggerEnabled, setupSwagger } from './swagger.js';
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
-  // Di belakang nginx (VM): baca IP asli pengguna dari header X-Forwarded-For.
-  // Tanpa ini, semua pengguna terlihat berasal dari 127.0.0.1 (rate limit & login_logs jadi salah).
-  // TRUST_PROXY_HOPS = berapa lapis proxy di depan aplikasi (ngrok saja: 1, ngrok + nginx: 2).
   app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS ?? 1));
 
-  // Header keamanan standar (anti-clickjacking, anti-sniffing, dll).
-  // Halaman Swagger memakai skrip inline sehingga diblokir CSP bawaan helmet; CSP hanya
-  // dimatikan jika Swagger aktif (API ini hanya mengirim JSON, bukan halaman HTML).
   const swaggerEnabled = isSwaggerEnabled();
   app.use(helmet({ contentSecurityPolicy: swaggerEnabled ? false : undefined }));
 
-  // CORS: hanya alamat yang didaftarkan di CORS_ORIGINS (pisahkan dengan koma).
-  // Aplikasi mobile (Flutter) tidak terkena CORS, jadi kosong pun aman untuk mobile.
   const origins = (process.env.CORS_ORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
-  app.enableCors({ origin: origins.length > 0 ? origins : false });
+  app.enableCors({
+    origin: origins.length > 0 ? origins : true,
+    credentials: true,
+  });
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -38,12 +33,10 @@ async function bootstrap() {
       transformOptions: {
         enableImplicitConversion: true,
       },
-      // Error validasi dibuat seragam: { errorCode, message, errors: [{ field, message }] }
       exceptionFactory: validationExceptionFactory,
     }),
   );
 
-  // Semua error (400, 401, 403, 404, 409, 413, 415, 429, 500) keluar dalam satu format
   app.useGlobalFilters(new AllExceptionsFilter());
 
   app.useGlobalInterceptors(new TransformResponseInterceptor());
@@ -52,7 +45,6 @@ async function bootstrap() {
     setupSwagger(app);
   }
 
-  // Saat container dihentikan (docker stop), koneksi database ditutup dengan rapi
   app.enableShutdownHooks();
 
   await app.listen(process.env.PORT ?? 3000);

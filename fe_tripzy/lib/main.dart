@@ -42,6 +42,11 @@ class TripzyApp extends StatelessWidget {
         '/edit_profile': (context) => const EditProfilePage(),
         '/change_password': (context) => const ChangePasswordPage(),
         '/customer_service': (context) => const CustomerServicePage(),
+        '/bureau_apply': (context) => const BureauApplyPage(),
+        '/bureau_dashboard': (context) => const BureauDashboardPage(),
+        '/bureau_create_trip': (context) => const BureauCreateTripPage(),
+        '/bureau_offers': (context) => const BureauOffersPage(),
+        '/bureau_chat': (context) => const BureauChatPage(),
       },
     );
   }

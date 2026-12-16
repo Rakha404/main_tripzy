@@ -20,3 +20,8 @@ export 'profil.dart';
 export 'edit_profile.dart';
 export 'change_password.dart';
 export 'customer_service.dart';
+export 'bureau_apply_page.dart';
+export 'bureau_dashboard_page.dart';
+export 'bureau_create_trip_page.dart';
+export 'bureau_offers_page.dart';
+export 'bureau_chat_page.dart';
