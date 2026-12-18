@@ -9,17 +9,14 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  // Warna utama menyesuaikan desain Tripzy
-  final Color primaryColor = const Color(0xFF00758F); // Teal/Biru khas Tripzy
-  final Color accentColor = const Color(0xFFF37021); // Oranye khas Tripzy
-  final Color bgColor = const Color(0xFFF8F9FA); // Latar belakang abu-abu muda
-  final Color inputBgColor = const Color(0xFFF9F9F9); // Warna latar textfield
+  final Color primaryColor = const Color(0xFF00758F);
+  final Color accentColor = const Color(0xFFF37021);
+  final Color bgColor = const Color(0xFFF8F9FA);
+  final Color inputBgColor = const Color(0xFFF9F9F9);
 
-  // State untuk visibilitas password & checkbox
   bool _obscurePassword = true;
   bool _rememberMe = false;
 
-  // --- POSISI PENEMPATAN CONTROLLER & AUTH SERVICE ---
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _authService = AuthService();
@@ -45,9 +42,21 @@ class _LoginPageState extends State<LoginPage> {
 
     setState(() => _isLoading = true);
     try {
-      await _authService.login(email, password);
+      final data = await _authService.login(email, password);
+
+      String? role = data['user'] is Map
+          ? data['user']['role']?.toString().toUpperCase()
+          : data['role']?.toString().toUpperCase();
+
+      if (role == null || role.isEmpty) {
+        final me = await _authService.getMe();
+        role = me['role']?.toString().toUpperCase();
+      }
+
       if (!mounted) return;
-      Navigator.pushNamedAndRemoveUntil(context, '/dashboard', (route) => false);
+
+      final targetRoute = role == 'BIRO' ? '/bureau_dashboard' : '/dashboard';
+      Navigator.pushNamedAndRemoveUntil(context, targetRoute, (route) => false);
     } catch (err) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -57,7 +66,6 @@ class _LoginPageState extends State<LoginPage> {
       if (mounted) setState(() => _isLoading = false);
     }
   }
-  // ----------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +110,6 @@ class _LoginPageState extends State<LoginPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Ikon Utama (Kompas dengan bulatan oranye)
             Stack(
               clipBehavior: Clip.none,
               children: [
@@ -134,8 +141,6 @@ class _LoginPageState extends State<LoginPage> {
               ],
             ),
             const SizedBox(height: 16),
-
-            // Teks Tripzy dengan titik oranye
             RichText(
               text: TextSpan(
                 text: 'Tripzy',
@@ -153,8 +158,6 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
             const SizedBox(height: 8),
-
-            // Sapaan & Subjudul
             const Text(
               'Selamat Datang Kembali! 👋',
               style: TextStyle(
@@ -173,8 +176,6 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
             const SizedBox(height: 32),
-
-            // Card Form Login
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
@@ -192,14 +193,17 @@ class _LoginPageState extends State<LoginPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Input Email
                   const Text(
                     'Email Terdaftar',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87),
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Colors.black87,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
-                    controller: _emailController, // <-- Terpasang di sini
+                    controller: _emailController,
                     keyboardType: TextInputType.emailAddress,
                     decoration: InputDecoration(
                       hintText: 'contoh: traveler@email.com',
@@ -215,15 +219,17 @@ class _LoginPageState extends State<LoginPage> {
                     ),
                   ),
                   const SizedBox(height: 20),
-
-                  // Input Kata Sandi
                   const Text(
                     'Kata Sandi',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87),
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Colors.black87,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
-                    controller: _passwordController, // <-- Terpasang di sini
+                    controller: _passwordController,
                     obscureText: _obscurePassword,
                     decoration: InputDecoration(
                       hintText: 'Masukkan kata sandi',
@@ -231,7 +237,9 @@ class _LoginPageState extends State<LoginPage> {
                       prefixIcon: const Icon(Icons.lock_outline, color: Colors.black54),
                       suffixIcon: IconButton(
                         icon: Icon(
-                          _obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                          _obscurePassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
                           color: Colors.black54,
                         ),
                         onPressed: () {
@@ -250,8 +258,6 @@ class _LoginPageState extends State<LoginPage> {
                     ),
                   ),
                   const SizedBox(height: 16),
-
-                  // Ingat saya & Lupa Password
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -298,13 +304,11 @@ class _LoginPageState extends State<LoginPage> {
                     ],
                   ),
                   const SizedBox(height: 24),
-
-                  // Tombol Masuk
                   SizedBox(
                     width: double.infinity,
                     height: 52,
                     child: ElevatedButton(
-                      onPressed: _isLoading ? null : _handleLogin, // <-- Memanggil _handleLogin
+                      onPressed: _isLoading ? null : _handleLogin,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: primaryColor,
                         shape: RoundedRectangleBorder(
@@ -342,8 +346,6 @@ class _LoginPageState extends State<LoginPage> {
               ),
             ),
             const SizedBox(height: 32),
-
-            // Link Pendaftaran
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -367,8 +369,6 @@ class _LoginPageState extends State<LoginPage> {
               ],
             ),
             const SizedBox(height: 16),
-
-            // Teks Bantuan CS
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [

@@ -94,10 +94,14 @@ export function BureausPage() {
     onError: (err) => toast.error(getApiErrorMessage(err)),
   });
 
-  const openDocument = async (docId: string, docType: string, downloadUrl: string) => {
+  const openDocument = async (docId: string, docType: string, downloadUrl?: string) => {
     setLoadingDocId(docId);
     try {
-      const blob = await fetchProtectedBlob(downloadUrl);
+      const targetUrl =
+        downloadUrl && downloadUrl.endsWith('/file')
+          ? downloadUrl
+          : `/bureaus/documents/${docId}/file`;
+      const blob = await fetchProtectedBlob(targetUrl);
       setDocPreview({ title: `Dokumen ${docType}`, ...blob });
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'Gagal membuka dokumen'));

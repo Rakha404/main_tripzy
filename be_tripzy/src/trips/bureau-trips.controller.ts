@@ -126,6 +126,13 @@ export class BureauTripsController {
     return this.bureauTripsService.cancel(user.sub, id);
   }
 
+  @ApiOperation({ summary: 'Hapus trip (HANYA jika status masih DRAFT)' })
+  @Delete(':id')
+  @UseGuards(VerifiedBureauGuard)
+  remove(@CurrentUser() user: JwtPayload, @Param('id', ParseUUIDPipe) id: string) {
+    return this.bureauTripsService.remove(user.sub, id);
+  }
+
   @ApiOperation({ summary: 'Tambah foto ke trip (JPG/PNG, maks 5 MB per file)' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({

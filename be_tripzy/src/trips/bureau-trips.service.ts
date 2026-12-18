@@ -77,16 +77,6 @@ interface TripRuleInput {
   capacity: number;
 }
 
-// Semua yang dilakukan BIRO pada trip miliknya (PRD FR-B03 s.d. FR-B07).
-//
-// PRINSIP ROLLBACK (inti modul ini):
-//  1. Semua perubahan database yang saling terkait dibungkus dalam SATU transaksi:
-//     semuanya berhasil (COMMIT), atau semuanya dibatalkan (ROLLBACK) bila ada satu saja yang gagal.
-//  2. FILE di disk tidak ikut di-rollback oleh database, jadi ditangani manual:
-//     - file BARU ditulis sebagai langkah TERAKHIR sebelum commit; bila transaksi gagal, file dihapus lagi.
-//     - file LAMA baru dihapus SETELAH commit berhasil; bila transaksi gagal, file lama masih utuh.
-//  3. Baris trip dikunci (SELECT ... FOR UPDATE) selama transaksi, sehingga dua permintaan yang
-//     bersamaan (mis. Biro mengubah kapasitas saat Wisatawan memesan) diproses bergantian, bukan bertabrakan.
 @Injectable()
 export class BureauTripsService {
   constructor(
@@ -132,7 +122,6 @@ export class BureauTripsService {
   async findMineOne(userId: string, tripId: string) {
     const bureau = await this.requireBureau(userId);
 
-    // Trip Biro lain dibuat tampak "tidak ada" (404), bukan 403 (BR-14)
     const trip = await this.tripRepository
       .createQueryBuilder('trip')
       .innerJoinAndSelect('trip.bureau', 'bureau')
@@ -152,10 +141,8 @@ export class BureauTripsService {
     const bureau = await this.requireBureau(userId);
     const status = dto.status ?? TripStatus.DRAFT;
 
-    // Langkah 1: periksa foto (di memori saja, disk belum disentuh) dan tentukan nama filenya
     const planned = this.storage.plan(this.prepareCreateFiles(files));
 
-    // Langkah 2: satu transaksi untuk trip + kategori + titik jemput + benefit + foto
     let tripId: string;
     try {
       tripId = await this.dataSource.transaction(async (manager) => {
@@ -207,12 +194,10 @@ export class BureauTripsService {
           hasPrimary: false,
         });
 
-        // Langkah TERAKHIR sebelum commit: tulis file. Gagal menulis => lempar error => ROLLBACK.
         await this.storage.writeAll(planned);
         return trip.id;
       });
     } catch (error) {
-      // Transaksi dibatalkan (atau commit gagal): hapus file yang mungkin sudah tertulis
       await this.storage.removeQuietly(planned.map((image) => image.imagePath));
       return rethrowDbError(error);
     }
@@ -234,7 +219,6 @@ export class BureauTripsService {
 
     try {
       await this.dataSource.transaction(async (manager) => {
-        // Kunci baris trip: tidak ada proses lain yang bisa mengubahnya sampai transaksi ini selesai
         const trip = await this.lockOwnTrip(manager, bureau.id, tripId);
         this.assertStatusIn(trip, EDITABLE_STATUSES, 'diubah');
 
@@ -258,7 +242,6 @@ export class BureauTripsService {
           dto.departureDate !== undefined && dto.departureDate !== trip.departureDate;
         this.validateRules(merged, vehicle.seatCount, { checkDepartureFuture: departureChanged });
 
-        // BR-03: kapasitas tidak boleh di bawah kursi yang sudah dipesan
         if (dto.capacity !== undefined) {
           const reserved = await this.seatsService.countReserved(trip.id, manager);
           if (dto.capacity < reserved) {
@@ -270,7 +253,6 @@ export class BureauTripsService {
           }
         }
 
-        // Kalau trip sudah terbit, titik jemput PICKUP tidak boleh dikosongkan
         if (dto.pickupPoints && trip.status !== TripStatus.DRAFT) {
           const hasPickup = dto.pickupPoints.some((p) => p.type === PickupPointType.PICKUP);
           if (!hasPickup) {
@@ -281,8 +263,6 @@ export class BureauTripsService {
           }
         }
 
-        // ---- terapkan perubahan (harga baru hanya berlaku untuk booking baru: booking
-        //      menyimpan total_amount sendiri, jadi booking lama tidak berubah) ----
         this.applyScalarChanges(trip, dto);
         await manager.getRepository(Trip).save(trip);
 
@@ -318,8 +298,6 @@ export class BureauTripsService {
         const trip = await this.lockOwnTrip(manager, bureau.id, tripId);
         this.assertStatusIn(trip, [TripStatus.DRAFT], 'diterbitkan (hanya DRAFT yang bisa diterbitkan)');
 
-        // Periksa ulang SEMUA aturan: data draft bisa sudah lama dan master data bisa berubah
-        // withDeleted: kendaraan yang sudah dipilih tetap dibaca walau master datanya di-soft-delete
         const vehicle = await manager
           .getRepository(VehicleType)
           .findOne({ where: { id: trip.vehicleTypeId }, withDeleted: true });
@@ -383,8 +361,6 @@ export class BureauTripsService {
         trip.status = TripStatus.CANCELLED;
         await manager.getRepository(Trip).save(trip);
 
-        // BR-06: seluruh pesanan trip ini ikut dibatalkan di transaksi yang SAMA. Karena satu transaksi,
-        // trip tidak akan pernah berstatus CANCELLED sementara refund-nya gagal dibuat (atau sebaliknya).
         affected = await cancelBookingsOfCancelledTrip(manager, trip, this.notifications);
       });
     } catch (error) {
@@ -398,6 +374,44 @@ export class BureauTripsService {
           : 'Trip dibatalkan',
       trip: await this.findMineOne(userId, tripId),
     };
+  }
+
+  // ===================== HAPUS TRIP (HANYA DRAFT) =====================
+  async remove(userId: string, tripId: string) {
+    const bureau = await this.requireBureau(userId);
+    let removedPaths: string[] = [];
+
+    try {
+      removedPaths = await this.dataSource.transaction(async (manager) => {
+        const trip = await this.lockOwnTrip(manager, bureau.id, tripId);
+        this.assertStatusIn(
+          trip,
+          [TripStatus.DRAFT],
+          'dihapus (hanya trip berstatus DRAFT yang bisa dihapus)',
+        );
+
+        const imageRepo = manager.getRepository(TripImage);
+        const images = await imageRepo.findBy({ tripId: trip.id });
+        const paths = images.map((img) => img.imagePath);
+
+        await manager.getRepository(TripCategory).delete({ tripId: trip.id });
+        await manager.getRepository(TripPickupPoint).delete({ tripId: trip.id });
+        await manager.getRepository(PackageBenefit).delete({ tripId: trip.id });
+        await imageRepo.delete({ tripId: trip.id });
+        await manager.getRepository(Trip).remove(trip);
+
+        return paths;
+      });
+    } catch (error) {
+      return rethrowDbError(error);
+    }
+
+    // File fisik dihapus setelah transaksi database sukses commit
+    if (removedPaths.length > 0) {
+      await this.storage.removeQuietly(removedPaths);
+    }
+
+    return { message: 'Draft trip berhasil dihapus' };
   }
 
   // ===================== FOTO: TAMBAH =====================
@@ -482,8 +496,6 @@ export class BureauTripsService {
           if (image.imageType !== TripImageType.GALLERY) {
             throw this.fieldError('isPrimary', 'Hanya foto GALLERY yang bisa dijadikan sampul');
           }
-          // Urutan penting: turunkan sampul lama DULU, baru naikkan yang baru
-          // (database hanya mengizinkan satu sampul per trip)
           await imageRepo.update({ tripId: trip.id, isPrimary: true }, { isPrimary: false });
           image.isPrimary = true;
         }
@@ -526,7 +538,6 @@ export class BureauTripsService {
           order: { sortOrder: 'ASC', createdAt: 'ASC' },
         });
 
-        // Trip yang sudah terbit wajib tetap punya minimal 1 foto GALLERY dan 1 RUNDOWN
         const mustKeepOne =
           trip.status !== TripStatus.DRAFT &&
           (image.imageType === TripImageType.GALLERY || image.imageType === TripImageType.RUNDOWN);
@@ -538,17 +549,12 @@ export class BureauTripsService {
           );
         }
 
-        // PENTING: simpan dulu id, sampul-status, dan path SEBELUM remove().
-        // TypeORM mengosongkan `image.id` (menjadi undefined) setelah remove(). Tanpa catatan ini,
-        // pencarian "foto berikutnya" di bawah bisa memilih foto yang BARU SAJA dihapus dan
-        // memasukkannya kembali ke database (foto hantu: baris ada, file sudah hilang).
         const removedId = image.id;
         const removedPath = image.imagePath;
         const wasPrimary = image.isPrimary;
 
         await imageRepo.remove(image);
 
-        // Sampul dihapus => foto GALLERY berikutnya otomatis jadi sampul
         if (wasPrimary) {
           const next = sameType.find((other) => other.id !== removedId);
           if (next) {
@@ -562,7 +568,6 @@ export class BureauTripsService {
       return rethrowDbError(error);
     }
 
-    // File dihapus SETELAH commit. Kalau transaksi gagal, file lama tetap utuh (tidak ada foto "hilang").
     await this.storage.removeQuietly([removedPath]);
 
     return { message: 'Foto berhasil dihapus', images: await this.viewService.listImages(tripId) };
@@ -577,7 +582,6 @@ export class BureauTripsService {
     return bureau;
   }
 
-  // Mengambil trip MILIK Biro ini sekaligus MENGUNCI barisnya sampai transaksi selesai.
   private async lockOwnTrip(manager: EntityManager, bureauId: string, tripId: string): Promise<Trip> {
     const trip = await manager.getRepository(Trip).findOne({
       where: { id: tripId, bureauId },
@@ -608,8 +612,6 @@ export class BureauTripsService {
   }
 
   // ===================== bantu: aturan bisnis =====================
-  // Aturan lintas-kolom (FR-B04, BR-03). Semua pelanggaran dikumpulkan lalu dikirim sekaligus,
-  // sehingga aplikasi bisa menandai semua kolom yang salah dalam satu kali kirim.
   private validateRules(
     input: TripRuleInput,
     vehicleSeatCount: number,
@@ -638,7 +640,6 @@ export class BureauTripsService {
         message: `Kapasitas (${input.capacity}) melebihi jumlah kursi kendaraan (${vehicleSeatCount})`,
       });
     }
-    // Pembanding memakai tanggal Jakarta (BR-13), bukan jam server
     if (options.checkDepartureFuture && input.departureDate < tomorrowWib()) {
       errors.push({
         field: 'departureDate',
@@ -651,7 +652,6 @@ export class BureauTripsService {
     }
   }
 
-  // Syarat tambahan agar trip BOLEH TAMPIL ke Wisatawan
   private assertPublishable(input: {
     departureDate: string;
     registrationCloseDate: string;
@@ -700,7 +700,6 @@ export class BureauTripsService {
     }
   }
 
-  // Validator "opsional" menerima null; untuk kolom wajib itu harus ditolak di sini
   private assertNoNullRequired(dto: UpdateTripDto) {
     const errors: FieldError[] = REQUIRED_FIELDS.filter(
       (field) => (dto as Record<string, unknown>)[field] === null,
@@ -711,10 +710,6 @@ export class BureauTripsService {
     }
   }
 
-  // Memastikan destinasi, kendaraan, dan kategori yang DIPILIH benar-benar ada.
-  //  - destinationId undefined  = tidak diubah, tidak diperiksa
-  //  - vehicleChanged = false   = kendaraan lama tetap dipakai; walau sudah di-soft-delete tetap dibaca
-  //    (kapasitas masih perlu dibandingkan dengan jumlah kursinya), jadi edit trip tidak ikut terblokir
   private async loadReferences(
     manager: EntityManager,
     refs: {
@@ -771,7 +766,6 @@ export class BureauTripsService {
       const value = source[field];
       target[field] = typeof value === 'string' ? value.trim() || null : value;
     }
-    // title wajib: bila hasil trim kosong, tolak
     if (!trip.title) {
       throw this.fieldError('title', 'Judul trip harus diisi');
     }
@@ -792,10 +786,6 @@ export class BureauTripsService {
     await repo.insert(items.map((item) => ({ tripId, ...this.pickupFields(item) })));
   }
 
-  // Menyamakan titik jemput di database dengan daftar kiriman Biro:
-  // yang punya id = diperbarui, tanpa id = ditambah, yang tidak disebut = dihapus.
-  // Titik jemput yang sudah dipilih pemesan (nanti, lewat FK dari bookings) tidak bisa dihapus:
-  // database menolak, lalu rethrowDbError menerjemahkannya menjadi 409.
   private async syncPickupPoints(
     manager: EntityManager,
     tripId: string,
@@ -850,7 +840,6 @@ export class BureauTripsService {
     };
   }
 
-  // Menulis baris foto. Foto GALLERY pertama otomatis menjadi sampul bila trip belum punya sampul.
   private async insertImages(
     manager: EntityManager,
     tripId: string,
@@ -875,7 +864,6 @@ export class BureauTripsService {
     await repo.save(rows);
   }
 
-  // Foto dari form "buat trip": 4 field, tiap jenis ada batas jumlahnya
   private prepareCreateFiles(files: TripUploadFiles): PreparedTripImage[] {
     const groups: [TripImageType, UploadedDocument[] | undefined][] = [
       [TripImageType.GALLERY, files.gallery],
@@ -897,7 +885,6 @@ export class BureauTripsService {
     });
   }
 
-  // updated_at ikut diperbarui walaupun hanya data anak (foto, titik jemput) yang berubah
   private async touch(manager: EntityManager, tripId: string) {
     await manager
       .getRepository(Trip)

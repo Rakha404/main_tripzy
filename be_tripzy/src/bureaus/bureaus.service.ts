@@ -161,13 +161,13 @@ export class BureausService {
           where: { bureauId: savedBureau.id, docType: item.docType },
         });
 
-        if (doc) {
-          doc.filePath = `bureaus/${item.file.filename}`;
+       if (doc) {
+          doc.filePath = `/private/docs/${item.file.filename}`;
         } else {
           doc = docRepo.create({
             bureauId: savedBureau.id,
             docType: item.docType,
-            filePath: `bureaus/${item.file.filename}`,
+            filePath: `/private/docs/${item.file.filename}`,
           });
         }
         await docRepo.save(doc);

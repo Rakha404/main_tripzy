@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { extname } from 'node:path';
+import { extname, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { BureausService } from './bureaus.service.js';
 import { UpdateBureauDto } from './dto/update-bureau.dto.js';
@@ -57,7 +57,10 @@ export class BureausController {
       {
         storage: diskStorage({
           destination: (_req, _file, cb) => {
-            const dest = './uploads/private/bureaus';
+            const dest = resolve(
+              process.env.UPLOAD_PRIVATE_DIR ?? './storage/private',
+              'docs',
+            );
             mkdirSync(dest, { recursive: true });
             cb(null, dest);
           },
@@ -65,7 +68,7 @@ export class BureausController {
             const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
             cb(
               null,
-              `${file.fieldname}-${uniqueSuffix}${extname(file.originalname)}`,
+              `${file.fieldname}-${uniqueSuffix}${extname(file.originalname).toLowerCase()}`,
             );
           },
         }),

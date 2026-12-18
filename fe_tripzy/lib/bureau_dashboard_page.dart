@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'bureau_create_trip_page.dart';
+import 'bureau_trip_detail_page.dart';
 import 'services/auth_service.dart' hide JsonMap;
 import 'services/bureau_operations_service.dart';
-import 'bureau_trip_detail_page.dart';
 
 class BureauDashboardPage extends StatefulWidget {
   const BureauDashboardPage({super.key});
@@ -36,9 +37,7 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
       List<JsonMap> trips = [];
       try {
         trips = await _opsService.getMyTrips();
-      } catch (_) {
-        // Tetap tampilkan dashboard jika list trip belum ada / gagal dimuat
-      }
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _bureau = bureau;
@@ -51,10 +50,101 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
     }
   }
 
+  Future<void> _confirmDeleteDraft(JsonMap trip) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Draft Trip?'),
+        content: Text(
+          'Draft "${trip['title'] ?? 'Paket Trip'}" akan dihapus permanen dan tidak bisa dikembalikan.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Hapus', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      await _opsService.deleteDraftTrip(trip['id'].toString());
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Draft trip berhasil dihapus'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      _loadBureauData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+      );
+    }
+  }
+
   Future<void> _openCreateTrip() async {
     final created = await Navigator.pushNamed(context, '/bureau_create_trip');
     if (created == true) {
       _loadBureauData();
+    }
+  }
+
+  Future<void> _openEditTrip(JsonMap trip) async {
+    final updated = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BureauCreateTripPage(initialTrip: trip),
+      ),
+    );
+    if (updated == true) {
+      _loadBureauData();
+    }
+  }
+
+  String _formatDestination(dynamic dest) {
+    if (dest is Map) {
+      return (dest['label'] ?? dest['name'] ?? '-').toString();
+    }
+    return dest?.toString() ?? '-';
+  }
+
+  Color _statusBgColor(String status) {
+    switch (status) {
+      case 'PUBLISHED':
+        return Colors.green.shade50;
+      case 'DRAFT':
+        return Colors.amber.shade50;
+      case 'CLOSED':
+        return Colors.blueGrey.shade50;
+      case 'CANCELLED':
+        return Colors.red.shade50;
+      default:
+        return Colors.grey.shade100;
+    }
+  }
+
+  Color _statusTextColor(String status) {
+    switch (status) {
+      case 'PUBLISHED':
+        return Colors.green.shade700;
+      case 'DRAFT':
+        return Colors.amber.shade800;
+      case 'CLOSED':
+        return Colors.blueGrey.shade700;
+      case 'CANCELLED':
+        return Colors.red.shade700;
+      default:
+        return Colors.grey.shade700;
     }
   }
 
@@ -137,11 +227,8 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Ringkasan Statistik Operasional
                     _buildSummaryGrid(),
                     const SizedBox(height: 20),
-
-                    // Menu Operasional Biro
                     const Text(
                       'OPERASIONAL BIRO',
                       style: TextStyle(
@@ -154,13 +241,11 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
                     const SizedBox(height: 10),
                     _buildActionGrid(),
                     const SizedBox(height: 20),
-
-                    // Daftar Trip Aktif Biro
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'PAKET TRIP AKTIF',
+                          'DAFTAR PAKET TRIP',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
@@ -202,12 +287,14 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
   }
 
   Widget _buildSummaryGrid() {
+    final activeCount =
+        _trips.where((t) => t['status'] == 'PUBLISHED').length;
     return Row(
       children: [
         Expanded(
           child: _buildStatCard(
-            title: 'Trip Aktif',
-            value: '${_trips.length}',
+            title: 'Trip Terbit',
+            value: '$activeCount',
             icon: Icons.tour_outlined,
             color: primaryColor,
           ),
@@ -215,9 +302,9 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
         const SizedBox(width: 10),
         Expanded(
           child: _buildStatCard(
-            title: 'Total Peserta',
-            value: '0',
-            icon: Icons.groups_outlined,
+            title: 'Total Paket',
+            value: '${_trips.length}',
+            icon: Icons.inventory_2_outlined,
             color: const Color(0xFF0284C7),
           ),
         ),
@@ -356,6 +443,10 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (ctx, i) {
         final trip = _trips[i];
+        final status = (trip['status'] ?? 'DRAFT').toString();
+        final destText = _formatDestination(trip['destination']);
+        final capacity = trip['capacity'] ?? trip['quota'] ?? 0;
+
         return InkWell(
           onTap: () {
             Navigator.push(
@@ -363,7 +454,7 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
               MaterialPageRoute(
                 builder: (_) => BureauTripDetailPage(trip: trip),
               ),
-            );
+            ).then((_) => _loadBureauData());
           },
           borderRadius: BorderRadius.circular(14),
           child: Container(
@@ -388,16 +479,45 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        trip['title'] ?? 'Paket Open Trip',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              trip['title'] ?? 'Paket Open Trip',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _statusBgColor(status),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              status,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: _statusTextColor(status),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
-                        '${trip['destination'] ?? '-'} • Kuota ${trip['quota'] ?? 0} org',
+                        '$destText • Kuota $capacity org',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 11,
                           color: Colors.black54,
@@ -415,7 +535,21 @@ class _BureauDashboardPageState extends State<BureauDashboardPage> {
                     ],
                   ),
                 ),
-                const Icon(Icons.chevron_right, color: Colors.grey),
+                IconButton(
+                  tooltip: 'Edit Paket Trip',
+                  icon: Icon(Icons.edit_outlined, color: primaryColor, size: 20),
+                  onPressed: () => _openEditTrip(trip),
+                ),
+                if (status == 'DRAFT')
+                  IconButton(
+                    tooltip: 'Hapus Draft',
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: Colors.red,
+                      size: 20,
+                    ),
+                    onPressed: () => _confirmDeleteDraft(trip),
+                  ),
               ],
             ),
           ),
