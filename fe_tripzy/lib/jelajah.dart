@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 
 import 'components/custom_bottom_nav.dart';
 import 'components/chat_bot_fab.dart';
-import 'detail_trip.dart';
 import 'components/tripzy_app_bar.dart';
+import 'detail_trip.dart';
+import 'services/trip_service.dart';
 
 class JelajahPage extends StatefulWidget {
   const JelajahPage({super.key});
@@ -14,117 +15,188 @@ class JelajahPage extends StatefulWidget {
 
 class _JelajahPageState extends State<JelajahPage> {
   final Color primaryColor = const Color(0xFF00647B);
-  final Color accentColor = const Color(0xFFF47B20); // Warna oranye
+  final Color accentColor = const Color(0xFFF47B20);
 
-  // Variabel State untuk mengontrol hasil pencarian "Cocok buat kamu"
-  bool _isFiltered = false;
-  String _activeFilterCategory = 'Semua';
+  final TripService _tripService = TripService();
+  final TextEditingController _searchController = TextEditingController();
+
+  String _selectedSort = 'NEWEST';
+  String? _filterProvince;
+  num? _filterMaxPrice;
+  String? _filterDateFrom;
+
+  bool _isLoading = true;
+  String? _error;
+  int _totalTrips = 0;
+  List<Map<String, dynamic>> _trips = [];
+  Map<String, String> _authHeaders = {};
+
+  bool get _hasActiveFilter =>
+      (_filterProvince != null && _filterProvince!.isNotEmpty) ||
+      _filterMaxPrice != null ||
+      (_filterDateFrom != null && _filterDateFrom!.isNotEmpty) ||
+      _searchController.text.trim().isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _initData();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initData() async {
+    final headers = await _tripService.getAuthHeaders();
+    if (mounted) setState(() => _authHeaders = headers);
+    await _loadTrips();
+  }
+
+  Future<void> _loadTrips() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    try {
+      final res = await _tripService.getTrips(
+        search: _searchController.text.trim().isEmpty
+            ? null
+            : _searchController.text.trim(),
+        province: _filterProvince,
+        maxPrice: _filterMaxPrice,
+        dateFrom: _filterDateFrom,
+        sort: _selectedSort,
+        page: 1,
+        limit: 20,
+      );
+
+      final rawItems = res['items'] ?? res['data'] ?? [];
+      final items = (rawItems is List ? rawItems : [])
+          .where((e) => e is Map)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+
+      final meta = res['meta'];
+      final total = res['total'] ??
+          (meta is Map ? meta['total'] : null) ??
+          items.length;
+
+      if (!mounted) return;
+      setState(() {
+        _trips = items;
+        _totalTrips = total is num ? total.toInt() : items.length;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _resetFilters() {
+    _searchController.clear();
+    setState(() {
+      _filterProvince = null;
+      _filterMaxPrice = null;
+      _filterDateFrom = null;
+      _selectedSort = 'NEWEST';
+    });
+    _loadTrips();
+  }
+
+  String _formatRupiah(dynamic value) {
+    final number = num.tryParse(value?.toString() ?? '0')?.toInt() ?? 0;
+    final str = number.toString();
+    final buffer = StringBuffer();
+    for (int i = 0; i < str.length; i++) {
+      if (i > 0 && (str.length - i) % 3 == 0) buffer.write('.');
+      buffer.write(str[i]);
+    }
+    return 'Rp $buffer';
+  }
+
+  String _formatDate(dynamic raw) {
+    if (raw == null) return '-';
+    final str = raw.toString();
+    if (str.isEmpty) return '-';
+    final dt = DateTime.tryParse(str);
+    if (dt == null) return str.split('T').first;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+      'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+    ];
+    return '${dt.day} ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  String? _resolveTripImageUrl(Map<String, dynamic> trip) {
+    final tripId = trip['id']?.toString();
+    if (tripId == null || tripId.isEmpty) return null;
+
+    final cover = trip['coverImage'] ?? trip['primaryImage'] ?? trip['thumbnail'];
+    if (cover is Map && cover['id'] != null) {
+      return _tripService.imageUrl(tripId, cover['id'].toString());
+    }
+    if (cover is String && cover.startsWith('http')) {
+      return cover;
+    }
+
+    final images = trip['images'];
+    if (images is List && images.isNotEmpty) {
+      final first = images.first;
+      if (first is Map && first['id'] != null) {
+        return _tripService.imageUrl(tripId, first['id'].toString());
+      }
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F8FA), // Warna background yang lembut
+      backgroundColor: const Color(0xFFF5F8FA),
       appBar: const TripzyAppBar(
         showBackButton: true,
         showNotificationBadge: true,
       ),
       body: Stack(
         children: [
-          // 1. KONTEN UTAMA HALAMAN JELAJAH
-          CustomScrollView(
-            slivers: [
-              // Bagian Header yang tetap di atas saat di-scroll
-              SliverToBoxAdapter(
-                child: Container(
-                  color: Colors.white,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildHeaderTitle(),
-                      _buildSearchBar(context),
-                      if (!_isFiltered) _buildCategoryFilters(),
-                      const SizedBox(height: 16),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Bagian Header Hasil Filter (Jika Aktif)
-              if (_isFiltered)
+          RefreshIndicator(
+            onRefresh: _initData,
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
                 SliverToBoxAdapter(
                   child: Container(
                     color: Colors.white,
-                    child: _buildFilteredHeader(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildHeaderTitle(),
+                        _buildSearchBar(context),
+                        _buildSortFilters(),
+                        const SizedBox(height: 16),
+                      ],
+                    ),
                   ),
                 ),
-
-              // Spasi antara header dan daftar trip
-              const SliverToBoxAdapter(child: SizedBox(height: 16)),
-
-              // Daftar Trip
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    _buildTripCard(
-                      imagePath: 'https://images.unsplash.com/photo-1616450650965-0672e825a075?q=80&w=600&auto=format&fit=crop',
-                      title: 'Bromo Sunrise Midnight & Savana 2H1M',
-                      organizer: 'Arek Adventure Malang',
-                      rating: 4.9,
-                      reviews: 284,
-                      price: 'Rp 375.000',
-                      departureInfo: _isFiltered
-                          ? 'Berangkat: 12 Des 2024 (Pasti Jalan)'
-                          : 'Berangkat: Tiap Jumat & Sabtu',
-                      remainingSeats: 3,
-                      isHighlyRecommended: _isFiltered,
+                if (_hasActiveFilter)
+                  SliverToBoxAdapter(
+                    child: Container(
+                      color: Colors.white,
+                      child: _buildFilteredHeader(),
                     ),
-                    _buildTripCard(
-                      imagePath: 'https://images.unsplash.com/photo-1542360565-df0041dcd792?q=80&w=600&auto=format&fit=crop',
-                      title: _isFiltered
-                          ? 'Bromo Milky Way & Hunting Sunset 2H1M'
-                          : 'Kawah Ijen Blue Fire & Savana Baluran...',
-                      organizer: _isFiltered
-                          ? 'Bromo Java Tour'
-                          : 'Osing Lestari Tour & Travel',
-                      rating: 4.8,
-                      reviews: _isFiltered ? 119 : 142,
-                      price: _isFiltered ? 'Rp 450.000' : 'Rp 520.000',
-                      departureInfo: _isFiltered
-                          ? 'Berangkat: 13 Des 2024 (Beda 1 hari)'
-                          : 'Berangkat: 24 Mei 2024',
-                      remainingSeats: _isFiltered ? 4 : 5,
-                      isApproaching: _isFiltered,
-                    ),
-                    _buildTripCard(
-                      imagePath: 'https://images.unsplash.com/photo-1626207164414-9988dc824147?q=80&w=600&auto=format&fit=crop',
-                      title: _isFiltered
-                          ? 'Private/Semi Open-Trip Bromo Eksplor 4 Titik'
-                          : 'Nusa Penida 1 Day West Trip & Snorkeling...',
-                      organizer: _isFiltered
-                          ? 'Malang Overland'
-                          : 'Nusantara Dewata Tour',
-                      rating: _isFiltered ? 4.9 : 5.0,
-                      reviews: _isFiltered ? 82 : 98,
-                      price: _isFiltered ? 'Rp 650.000' : 'Rp 460.000',
-                      departureInfo: _isFiltered
-                          ? 'Berangkat: 12 Des 2024 (Konfirmasi Cepat)'
-                          : 'Berangkat: Setiap Hari',
-                      remainingSeats: 2,
-                      tripType: _isFiltered ? 'SEMI OPEN' : 'OPEN TRIP',
-                      isApproaching: _isFiltered,
-                    ),
-                    if (_isFiltered) _buildCustomRequestBanner(),
-                    const SizedBox(
-                      height: 100,
-                    ), // Spasi bawah agar tidak tertutup FAB
-                  ]),
-                ),
-              ),
-            ],
+                  ),
+                const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                _buildTripListSliver(),
+                const SliverToBoxAdapter(child: SizedBox(height: 100)),
+              ],
+            ),
           ),
-
-          // 2. TOMBOL CHATBOT MELAYANG DI POJOK KANAN BAWAH
           Positioned(
             bottom: 16,
             right: 16,
@@ -136,17 +208,114 @@ class _JelajahPageState extends State<JelajahPage> {
           ),
         ],
       ),
-
-      // 3. IKON LENS MELAYANG DI TENGAH BOTTOM NAV BAR
       floatingActionButton: const CustomLensFab(),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
-
-      // Bottom Nav Bar (Index 1 untuk Jelajah)
       bottomNavigationBar: const CustomBottomNav(currentIndex: 1),
     );
   }
 
-  // --- KOMPONEN APPBAR & HEADER BAWAAN ---
+  Widget _buildTripListSliver() {
+    if (_isLoading) {
+      return const SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_error != null) {
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 13, color: Colors.red),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: _loadTrips,
+                  icon: const Icon(Icons.refresh, color: Colors.white, size: 18),
+                  label: const Text(
+                    'Coba Lagi',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                  style: ElevatedButton.styleFrom(backgroundColor: primaryColor),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    if (_trips.isEmpty) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            children: [
+              const SizedBox(height: 32),
+              Icon(Icons.search_off, size: 48, color: Colors.grey.shade400),
+              const SizedBox(height: 12),
+              const Text(
+                'Belum ada open trip yang cocok dengan pencarianmu.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: Colors.black54),
+              ),
+              const SizedBox(height: 16),
+              _buildCustomRequestBanner(),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      sliver: SliverList(
+        delegate: SliverChildBuilderDelegate(
+          (context, index) {
+            if (index == _trips.length) {
+              return _buildCustomRequestBanner();
+            }
+            final trip = _trips[index];
+            final tripId = trip['id']?.toString() ?? '';
+            final title = trip['title']?.toString() ?? 'Paket Open Trip';
+            final bureau = trip['bureau'];
+            final organizer = bureau is Map
+                ? (bureau['name']?.toString() ?? 'Biro Mitra')
+                : (trip['bureauName']?.toString() ?? 'Biro Mitra');
+            final rating = trip['rating']?.toString() ?? 'Baru';
+            final reviews = trip['reviewCount'] ?? trip['reviewsCount'] ?? 0;
+            final price = _formatRupiah(trip['price']);
+            final departDate = _formatDate(
+              trip['departureDate'] ?? trip['startDate'],
+            );
+            final seats = trip['remainingSeats'] ??
+                trip['availableSeats'] ??
+                trip['capacity'];
+            final imageUrl = _resolveTripImageUrl(trip);
+
+            return _buildTripCard(
+              tripId: tripId,
+              imageUrl: imageUrl,
+              title: title,
+              organizer: organizer,
+              rating: rating,
+              reviews: reviews is num ? reviews.toInt() : 0,
+              price: price,
+              departureInfo: 'Berangkat: $departDate',
+              remainingSeats: seats is num ? seats.toInt() : null,
+            );
+          },
+          childCount: _trips.length + (_hasActiveFilter ? 1 : 0),
+        ),
+      ),
+    );
+  }
 
   Widget _buildHeaderTitle() {
     return Padding(
@@ -164,7 +333,7 @@ class _JelajahPageState extends State<JelajahPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Temukan 120+ open-trip seru di Jawa & Bali',
+            'Temukan $_totalTrips open-trip seru di Jawa & Bali',
             style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
           ),
         ],
@@ -192,22 +361,22 @@ class _JelajahPageState extends State<JelajahPage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
-                      decoration: InputDecoration(
-                        hintText: _isFiltered
-                            ? 'Gunung Bromo'
-                            : 'Cari trip, destinasi, atau biro',
+                      controller: _searchController,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: (_) => _loadTrips(),
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        hintText: 'Cari trip, destinasi, atau biro',
                         border: InputBorder.none,
-                        hintStyle: TextStyle(
-                          color: _isFiltered ? Colors.black87 : Colors.grey,
-                          fontSize: 14,
-                        ),
+                        hintStyle: TextStyle(color: Colors.grey, fontSize: 14),
                       ),
                     ),
                   ),
-                  if (_isFiltered)
+                  if (_searchController.text.isNotEmpty)
                     GestureDetector(
                       onTap: () {
-                        setState(() => _isFiltered = false);
+                        _searchController.clear();
+                        _loadTrips();
                       },
                       child: const Icon(
                         Icons.cancel_outlined,
@@ -220,7 +389,6 @@ class _JelajahPageState extends State<JelajahPage> {
             ),
           ),
           const SizedBox(width: 12),
-          // ICON FILTER (Membuka Bottom Sheet)
           Container(
             height: 48,
             width: 48,
@@ -239,8 +407,12 @@ class _JelajahPageState extends State<JelajahPage> {
     );
   }
 
-  Widget _buildCategoryFilters() {
-    final categories = ['Semua', 'Termurah', 'Terbaru', 'Terdekat'];
+  Widget _buildSortFilters() {
+    final options = [
+      {'label': 'Terbaru', 'value': 'NEWEST'},
+      {'label': 'Termurah', 'value': 'CHEAPEST'},
+      {'label': 'Terlama', 'value': 'OLDEST'},
+    ];
     return Padding(
       padding: const EdgeInsets.only(top: 16.0),
       child: SizedBox(
@@ -248,12 +420,16 @@ class _JelajahPageState extends State<JelajahPage> {
         child: ListView.builder(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          itemCount: categories.length,
+          itemCount: options.length,
           itemBuilder: (context, index) {
-            final category = categories[index];
-            final isActive = _activeFilterCategory == category;
+            final opt = options[index];
+            final isActive = _selectedSort == opt['value'];
             return GestureDetector(
-              onTap: () => setState(() => _activeFilterCategory = category),
+              onTap: () {
+                if (_selectedSort == opt['value']) return;
+                setState(() => _selectedSort = opt['value']!);
+                _loadTrips();
+              },
               child: Container(
                 margin: const EdgeInsets.only(right: 8),
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -266,7 +442,7 @@ class _JelajahPageState extends State<JelajahPage> {
                   ),
                 ),
                 child: Text(
-                  category,
+                  opt['label']!,
                   style: TextStyle(
                     color: isActive ? Colors.white : Colors.black87,
                     fontSize: 13,
@@ -281,24 +457,12 @@ class _JelajahPageState extends State<JelajahPage> {
     );
   }
 
-  // --- BOTTOM SHEET FILTER (PENGGANTI BANNER HIJAU) ---
-
-  // --- BOTTOM SHEET FILTER (UPDATE KOTA & MULTI-SELECT WISATA) ---
-
-  // --- BOTTOM SHEET FILTER (UPDATE KOTA & WISATA MULTI-SELECT) ---
-
   void _showFilterBottomSheet(BuildContext context) {
-    // State lokal untuk Kota (Multi-select)
-    List<String> selectedKota = ['Banyuwangi'];
-    final TextEditingController kotaController = TextEditingController();
-
-    // State lokal untuk Tempat Wisata (Multi-select)
-    List<String> selectedWisata = [
-      'Kawah Ijen Blue Fire',
-      'Savana Bekol Baluran',
-      'Taman Gandrung Terakota',
-    ];
-    final TextEditingController wisataController = TextEditingController();
+    final provinceController = TextEditingController(text: _filterProvince ?? '');
+    final maxPriceController = TextEditingController(
+      text: _filterMaxPrice?.toString() ?? '',
+    );
+    final dateController = TextEditingController(text: _filterDateFrom ?? '');
 
     showModalBottomSheet(
       context: context,
@@ -308,413 +472,195 @@ class _JelajahPageState extends State<JelajahPage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setModalState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.of(context).viewInsets.bottom,
-              ),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(context).viewInsets.bottom,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Row(
                   children: [
-                    Center(
-                      child: Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade300,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.auto_awesome,
+                        color: primaryColor,
+                        size: 18,
                       ),
                     ),
-                    const SizedBox(height: 20),
-
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: primaryColor.withOpacity(0.1),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            Icons.auto_awesome,
-                            color: primaryColor,
-                            size: 18,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        const Text(
-                          'Smart Rekomendasi Trip',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black87,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
+                    const SizedBox(width: 12),
                     const Text(
-                      'Isi budget, destinasi, dan waktu luangmu. Kami akan mencarikan open-trip yang paling cocok.',
+                      'Filter Pencarian Trip',
                       style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.black54,
-                        height: 1.4,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black87,
                       ),
-                    ),
-                    const SizedBox(height: 24),
-
-                    // --- 1. INPUT KOTA (MULTI-SELECT) ---
-                    _buildMultiSelectField(
-                      title: 'Kota / Wilayah Tujuan',
-                      icon: Icons.location_city_outlined,
-                      subtitle: 'Pilih kota yang ingin dituju',
-                      hintText: '+ Ketik nama kota lalu klik Tambah...',
-                      selectedItems: selectedKota,
-                      controller: kotaController,
-                      setModalState: setModalState,
-                    ),
-                    const SizedBox(height: 16),
-
-                    // --- 2. INPUT TEMPAT WISATA (MULTI-SELECT) ---
-                    _buildMultiSelectField(
-                      title: 'Tempat Wisata Tujuan',
-                      icon: Icons.checklist,
-                      subtitle: 'Tempat Wisata yang Ingin Dikunjungi',
-                      hintText: '+ Ketik nama tempat wisata...',
-                      selectedItems: selectedWisata,
-                      controller: wisataController,
-                      setModalState: setModalState,
-                    ),
-                    const SizedBox(height: 16),
-
-                    // --- 3. INPUT BUDGET ---
-                    _buildFilterInput(
-                      label: 'Budget maksimal',
-                      prefixText: 'Rp',
-                      hint: '500.000',
-                    ),
-                    const SizedBox(height: 16),
-
-                    // --- 4. INPUT TANGGAL ---
-                    _buildFilterInput(
-                      label: 'Tanggal berangkat',
-                      icon: Icons.calendar_today_outlined,
-                      hint: '25 Mei 2024',
-                      suffixIcon: Icons.calendar_today,
-                    ),
-                    const SizedBox(height: 32),
-
-                    // --- TOMBOL ACTION ---
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => Navigator.pop(context),
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              side: BorderSide(color: Colors.grey.shade300),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: const Text(
-                              'Batal',
-                              style: TextStyle(
-                                color: Colors.black87,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 2,
-                          child: ElevatedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(context);
-                              setState(() {
-                                _isFiltered = true;
-                              });
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryColor,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            icon: const Icon(
-                              Icons.search,
-                              color: Colors.white,
-                              size: 18,
-                            ),
-                            label: const Text(
-                              'Terapkan & Cari',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
                 ),
-              ),
-            );
-          },
+                const SizedBox(height: 20),
+                const Text(
+                  'Provinsi Tujuan',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: provinceController,
+                  decoration: InputDecoration(
+                    hintText: 'Contoh: Jawa Timur, Bali',
+                    filled: true,
+                    fillColor: const Color(0xFFF9FAFB),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: Colors.grey.shade300),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Budget Maksimal (Rp)',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: maxPriceController,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    hintText: 'Contoh: 500000',
+                    prefixText: 'Rp ',
+                    filled: true,
+                    fillColor: const Color(0xFFF9FAFB),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: Colors.grey.shade300),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Berangkat Mulai Tanggal (YYYY-MM-DD)',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: dateController,
+                  readOnly: true,
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: DateTime.now(),
+                      firstDate: DateTime.now(),
+                      lastDate: DateTime.now().add(const Duration(days: 365 * 2)),
+                    );
+                    if (picked != null) {
+                      final m = picked.month.toString().padLeft(2, '0');
+                      final d = picked.day.toString().padLeft(2, '0');
+                      dateController.text = '${picked.year}-$m-$d';
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Pilih tanggal berangkat',
+                    suffixIcon: const Icon(Icons.calendar_today, size: 18),
+                    filled: true,
+                    fillColor: const Color(0xFFF9FAFB),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: Colors.grey.shade300),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          side: BorderSide(color: Colors.grey.shade300),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text(
+                          'Batal',
+                          style: TextStyle(
+                            color: Colors.black87,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: ElevatedButton.icon(
+                        onPressed: () {
+                          final prov = provinceController.text.trim();
+                          final priceRaw = maxPriceController.text
+                              .replaceAll(RegExp(r'[^0-9]'), '');
+                          final dateRaw = dateController.text.trim();
+                          Navigator.pop(context);
+                          setState(() {
+                            _filterProvince = prov.isEmpty ? null : prov;
+                            _filterMaxPrice = priceRaw.isEmpty
+                                ? null
+                                : num.tryParse(priceRaw);
+                            _filterDateFrom = dateRaw.isEmpty ? null : dateRaw;
+                          });
+                          _loadTrips();
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primaryColor,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(
+                          Icons.search,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'Terapkan & Cari',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
   }
-
-  // --- KOMPONEN REUSABLE: MULTI-SELECT KOTA & WISATA ---
-
-  Widget _buildMultiSelectField({
-    required String title,
-    required IconData icon,
-    required String subtitle,
-    required String hintText,
-    required List<String> selectedItems,
-    required TextEditingController controller,
-    required StateSetter setModalState,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: primaryColor, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
-                  ),
-                ),
-              ],
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade200,
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Text(
-          subtitle,
-          style: const TextStyle(
-            fontSize: 12,
-            color: Colors.black87,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(height: 8),
-
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF9FAFB),
-            border: Border.all(color: Colors.grey.shade300),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (selectedItems.isNotEmpty) ...[
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: selectedItems.map((item) {
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        border: Border.all(color: Colors.grey.shade300),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            item,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.black87,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          GestureDetector(
-                            onTap: () {
-                              setModalState(() {
-                                selectedItems.remove(item);
-                              });
-                            },
-                            child: const Icon(
-                              Icons.close,
-                              size: 14,
-                              color: Colors.grey,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 12),
-              ],
-
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      height: 40,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        border: Border.all(color: Colors.grey.shade300),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: TextField(
-                        controller: controller,
-                        style: const TextStyle(fontSize: 13),
-                        decoration: InputDecoration(
-                          hintText: hintText,
-                          hintStyle: const TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey,
-                          ),
-                          border: InputBorder.none,
-                        ),
-                        onSubmitted: (value) {
-                          if (value.trim().isNotEmpty) {
-                            setModalState(() {
-                              selectedItems.add(value.trim());
-                              controller.clear();
-                            });
-                          }
-                        },
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    height: 40,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        if (controller.text.trim().isNotEmpty) {
-                          setModalState(() {
-                            selectedItems.add(controller.text.trim());
-                            controller.clear();
-                          });
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: primaryColor,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      child: const Text(
-                        'Tambah',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFilterInput({
-    required String label,
-    IconData? icon,
-    String? prefixText,
-    required String hint,
-    bool isDropdown = false,
-    IconData? suffixIcon,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 12,
-            color: Colors.black87,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF9FAFB),
-            border: Border.all(color: Colors.grey.shade300),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Row(
-            children: [
-              if (icon != null) ...[
-                Icon(icon, color: Colors.grey, size: 20),
-                const SizedBox(width: 12),
-              ],
-              if (prefixText != null) ...[
-                Text(
-                  prefixText,
-                  style: const TextStyle(
-                    color: Colors.grey,
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Text(
-                  hint,
-                  style: const TextStyle(color: Colors.black87, fontSize: 14),
-                ),
-              ),
-              if (isDropdown)
-                const Icon(Icons.keyboard_arrow_down, color: Colors.grey),
-              if (suffixIcon != null)
-                Icon(suffixIcon, color: Colors.grey, size: 20),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  // --- HEADER HASIL PENCARIAN (SETELAH FILTER) ---
 
   Widget _buildFilteredHeader() {
     return Padding(
@@ -725,16 +671,16 @@ class _JelajahPageState extends State<JelajahPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'Cocok buat kamu (3 trip ditemukan)',
-                style: TextStyle(
+              Text(
+                'Hasil pencarian ($_totalTrips trip ditemukan)',
+                style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                   color: Colors.black87,
                 ),
               ),
               GestureDetector(
-                onTap: () => setState(() => _isFiltered = false),
+                onTap: _resetFilters,
                 child: Text(
                   'Reset',
                   style: TextStyle(
@@ -746,14 +692,31 @@ class _JelajahPageState extends State<JelajahPage> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              _buildFilterTag('Gunung Bromo'),
-              _buildFilterTag('≤ Rp 500.000'),
-              _buildFilterTag('25 Mei 2024'),
+              if (_searchController.text.trim().isNotEmpty)
+                _buildFilterTag(_searchController.text.trim(), () {
+                  _searchController.clear();
+                  _loadTrips();
+                }),
+              if (_filterProvince != null)
+                _buildFilterTag(_filterProvince!, () {
+                  setState(() => _filterProvince = null);
+                  _loadTrips();
+                }),
+              if (_filterMaxPrice != null)
+                _buildFilterTag('≤ ${_formatRupiah(_filterMaxPrice)}', () {
+                  setState(() => _filterMaxPrice = null);
+                  _loadTrips();
+                }),
+              if (_filterDateFrom != null)
+                _buildFilterTag('Mulai $_filterDateFrom', () {
+                  setState(() => _filterDateFrom = null);
+                  _loadTrips();
+                }),
             ],
           ),
           const SizedBox(height: 8),
@@ -762,328 +725,259 @@ class _JelajahPageState extends State<JelajahPage> {
     );
   }
 
-  Widget _buildFilterTag(String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: primaryColor.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: primaryColor.withOpacity(0.2)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              color: primaryColor,
-              fontWeight: FontWeight.w600,
+  Widget _buildFilterTag(String label, VoidCallback onRemove) {
+    return GestureDetector(
+      onTap: onRemove,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: primaryColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: primaryColor.withValues(alpha: 0.2)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                color: primaryColor,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
-          const SizedBox(width: 4),
-          Icon(Icons.close, size: 14, color: primaryColor),
-        ],
+            const SizedBox(width: 4),
+            Icon(Icons.close, size: 14, color: primaryColor),
+          ],
+        ),
       ),
     );
   }
 
-  // --- KOMPONEN KARTU TRIP ---
-
   Widget _buildTripCard({
-    required String imagePath,
+    required String tripId,
+    required String? imageUrl,
     required String title,
     required String organizer,
-    required double rating,
+    required String rating,
     required int reviews,
     required String price,
     required String departureInfo,
-    required int remainingSeats,
-    String tripType = 'OPEN TRIP',
-    bool isHighlyRecommended = false,
-    bool isApproaching = false,
+    required int? remainingSeats,
   }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Stack(
-            children: [
-              ClipRRect(
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(16),
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => const DetailTripPage(),
+            settings: RouteSettings(arguments: tripId),
+          ),
+        );
+      },
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.grey.shade200),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(16),
+                  ),
+                  child: imageUrl != null
+                      ? Image.network(
+                          imageUrl,
+                          headers: _authHeaders,
+                          height: 160,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            height: 160,
+                            color: Colors.grey.shade200,
+                            child: const Center(
+                              child: Icon(
+                                Icons.landscape_outlined,
+                                color: Colors.grey,
+                                size: 40,
+                              ),
+                            ),
+                          ),
+                        )
+                      : Container(
+                          height: 160,
+                          width: double.infinity,
+                          color: Colors.grey.shade200,
+                          child: const Center(
+                            child: Icon(
+                              Icons.landscape_outlined,
+                              color: Colors.grey,
+                              size: 40,
+                            ),
+                          ),
+                        ),
                 ),
-                child: Image.network(
-                  imagePath,
-                  height: 160,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    height: 160,
-                    color: Colors.grey.shade300,
-                    child: const Center(
-                      child: Icon(Icons.image, color: Colors.grey),
+                Positioned(
+                  top: 12,
+                  left: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text(
+                      'OPEN TRIP',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black87,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                top: 12,
-                left: 12,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF3E0),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          remainingSeats != null
+                              ? 'Sisa $remainingSeats Kursi'
+                              : 'Tersedia',
+                          style: TextStyle(
+                            color: accentColor,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    tripType,
+                  const SizedBox(height: 6),
+                  Text(
+                    title,
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 14,
                       fontWeight: FontWeight.bold,
                       color: Colors.black87,
                     ),
                   ),
-                ),
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    if (isHighlyRecommended)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: primaryColor,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(
-                              Icons.check_circle_outline,
-                              color: Colors.white,
-                              size: 12,
-                            ),
-                            SizedBox(width: 4),
-                            Text(
-                              'Paling cocok',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (isApproaching)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEBF4F6),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.auto_awesome,
-                              color: primaryColor,
-                              size: 12,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Mendekati',
-                              style: TextStyle(
-                                color: primaryColor,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      const SizedBox(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF3E0),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        'Sisa $remainingSeats Kursi',
-                        style: TextStyle(
-                          color: accentColor,
-                          fontSize: 10,
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Icon(Icons.star, color: Colors.amber, size: 14),
+                      const SizedBox(width: 4),
+                      Text(
+                        rating,
+                        style: const TextStyle(
+                          fontSize: 12,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                if (isHighlyRecommended || isApproaching)
-                  const SizedBox(height: 8),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Icon(Icons.star, color: Colors.amber, size: 14),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$rating',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+                      Text(
+                        ' ($reviews ulasan)',
+                        style: const TextStyle(fontSize: 11, color: Colors.grey),
                       ),
-                    ),
-                    Text(
-                      ' ($reviews ulasan)',
-                      style: const TextStyle(fontSize: 11, color: Colors.grey),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      width: 3,
-                      height: 3,
-                      decoration: const BoxDecoration(
-                        color: Colors.grey,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        organizer,
-                        style: const TextStyle(
-                          fontSize: 11,
+                      const SizedBox(width: 8),
+                      Container(
+                        width: 3,
+                        height: 3,
+                        decoration: const BoxDecoration(
                           color: Colors.grey,
+                          shape: BoxShape.circle,
                         ),
-                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(
-                      Icons.calendar_today_outlined,
-                      size: 14,
-                      color: Colors.grey,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: RichText(
-                        text: TextSpan(
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          organizer,
                           style: const TextStyle(
                             fontSize: 11,
-                            color: Colors.black87,
+                            color: Colors.grey,
                           ),
-                          children: _parseDepartureInfo(departureInfo),
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                if (isHighlyRecommended)
-                  Container(
-                    margin: const EdgeInsets.only(top: 12),
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEBF4F6),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.check_circle, color: primaryColor, size: 16),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Sesuai budget & tanggalmu',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: primaryColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
+                    ],
                   ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Mulai dari',
-                          style: TextStyle(fontSize: 10, color: Colors.grey),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.calendar_today_outlined,
+                        size: 14,
+                        color: Colors.grey,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        departureInfo,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.black87,
                         ),
-                        RichText(
-                          text: TextSpan(
-                            style: const TextStyle(color: Colors.black87),
-                            children: [
-                              TextSpan(
-                                text: price,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const TextSpan(
-                                text: ' /org',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: Colors.grey,
-                                ),
-                              ),
-                            ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Mulai dari',
+                            style: TextStyle(fontSize: 10, color: Colors.grey),
                           ),
-                        ),
-                      ],
-                    ),
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => const DetailTripPage(),
+                          RichText(
+                            text: TextSpan(
+                              style: const TextStyle(color: Colors.black87),
+                              children: [
+                                TextSpan(
+                                  text: price,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const TextSpan(
+                                  text: ' /org',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: Colors.grey,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        );
-                      },
-                      child: Container(
+                        ],
+                      ),
+                      Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
                           vertical: 6,
@@ -1111,18 +1005,16 @@ class _JelajahPageState extends State<JelajahPage> {
                           ],
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
-
-  // --- KOMPONEN BANNER ORANYE (REQUEST TRIP CUSTOM) ---
 
   Widget _buildCustomRequestBanner() {
     return Container(
@@ -1212,23 +1104,5 @@ class _JelajahPageState extends State<JelajahPage> {
         ],
       ),
     );
-  }
-
-  List<TextSpan> _parseDepartureInfo(String info) {
-    if (info.contains('(')) {
-      final parts = info.split('(');
-      return [
-        TextSpan(text: '${parts[0]}('),
-        TextSpan(
-          text: parts[1].replaceAll(')', ''),
-          style: TextStyle(
-            color: parts[1].contains('Beda') ? accentColor : Colors.black87,
-            fontStyle: FontStyle.italic,
-          ),
-        ),
-        const TextSpan(text: ')'),
-      ];
-    }
-    return [TextSpan(text: info)];
   }
 }

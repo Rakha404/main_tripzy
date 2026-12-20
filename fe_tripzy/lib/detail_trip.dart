@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'services/trip_service.dart';
+
 class DetailTripPage extends StatefulWidget {
   const DetailTripPage({super.key});
 
@@ -9,64 +11,276 @@ class DetailTripPage extends StatefulWidget {
 
 class _DetailTripPageState extends State<DetailTripPage> {
   final Color primaryColor = const Color(0xFF00647B);
-  final Color accentColor = const Color(0xFFF47B20); // Oranye
+  final Color accentColor = const Color(0xFFF47B20);
   final Color bgLight = const Color(0xFFF8F9FA);
+
+  final TripService _tripService = TripService();
+  final PageController _imagePageController = PageController();
+
+  bool _hasLoaded = false;
+  bool _isLoading = true;
+  bool _isDescriptionExpanded = false;
+  int _currentImageIndex = 0;
+  String? _error;
+  String? _tripId;
+  Map<String, dynamic>? _trip;
+  Map<String, String> _authHeaders = {};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_hasLoaded) {
+      _hasLoaded = true;
+      final args = ModalRoute.of(context)?.settings.arguments;
+      if (args is String && args.isNotEmpty) {
+        _tripId = args;
+      } else if (args is Map && args['id'] != null) {
+        _tripId = args['id'].toString();
+      }
+      _loadDetail();
+    }
+  }
+
+  @override
+  void dispose() {
+    _imagePageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDetail() async {
+    if (_tripId == null || _tripId!.isEmpty) {
+      setState(() {
+        _isLoading = false;
+        _error = 'ID trip tidak ditemukan.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    try {
+      final headers = await _tripService.getAuthHeaders();
+      final detail = await _tripService.getTripDetail(_tripId!);
+      if (!mounted) return;
+      setState(() {
+        _authHeaders = headers;
+        _trip = detail;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  String _formatRupiah(dynamic value) {
+    final number = num.tryParse(value?.toString() ?? '0')?.toInt() ?? 0;
+    final str = number.toString();
+    final buffer = StringBuffer();
+    for (int i = 0; i < str.length; i++) {
+      if (i > 0 && (str.length - i) % 3 == 0) buffer.write('.');
+      buffer.write(str[i]);
+    }
+    return 'Rp $buffer';
+  }
+
+  String _formatDate(dynamic raw) {
+    if (raw == null) return '-';
+    final str = raw.toString();
+    if (str.isEmpty) return '-';
+    final dt = DateTime.tryParse(str);
+    if (dt == null) return str.split('T').first;
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+      'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+    ];
+    return '${dt.day} ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  List<String> _getImageUrls(Map<String, dynamic> trip) {
+    final id = trip['id']?.toString() ?? _tripId ?? '';
+    final List<String> urls = [];
+    final images = trip['images'];
+    if (images is List) {
+      for (final img in images) {
+        if (img is Map && img['id'] != null && id.isNotEmpty) {
+          urls.add(_tripService.imageUrl(id, img['id'].toString()));
+        } else if (img is String && img.startsWith('http')) {
+          urls.add(img);
+        }
+      }
+    }
+    if (urls.isEmpty) {
+      final cover = trip['coverImage'] ?? trip['primaryImage'] ?? trip['thumbnail'];
+      if (cover is Map && cover['id'] != null && id.isNotEmpty) {
+        urls.add(_tripService.imageUrl(id, cover['id'].toString()));
+      } else if (cover is String && cover.startsWith('http')) {
+        urls.add(cover);
+      }
+    }
+    return urls;
+  }
+
+  List<String> _extractStringList(dynamic raw) {
+    if (raw is List) {
+      return raw
+          .map((e) {
+            if (e is Map) {
+              return (e['name'] ?? e['title'] ?? e['label'] ?? e['description'] ?? '')
+                  .toString();
+            }
+            return e.toString();
+          })
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      return raw
+          .split(RegExp(r'[\n,]'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+    return [];
+  }
+
+  String _getInitials(String name) {
+    final parts = name.trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty || parts.first.isEmpty) return 'TR';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (_isLoading) {
+      return Scaffold(
+        backgroundColor: bgLight,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.black87),
+            onPressed: () => Navigator.pop(context),
+          ),
+        ),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_error != null || _trip == null) {
+      return Scaffold(
+        backgroundColor: bgLight,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.black87),
+            onPressed: () => Navigator.pop(context),
+          ),
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.error_outline, color: Colors.red, size: 48),
+                const SizedBox(height: 12),
+                Text(
+                  _error ?? 'Data trip tidak tersedia.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 13, color: Colors.black87),
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  onPressed: _loadDetail,
+                  icon: const Icon(Icons.refresh, color: Colors.white),
+                  label: const Text(
+                    'Coba Lagi',
+                    style: TextStyle(color: Colors.white),
+                  ),
+                  style: ElevatedButton.styleFrom(backgroundColor: primaryColor),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final trip = _trip!;
+    final imageUrls = _getImageUrls(trip);
+    final benefits = _extractStringList(
+      trip['benefits'] ?? trip['facilities'] ?? trip['inclusions'],
+    );
+    final pickupRaw = trip['pickupPoints'] ?? trip['meetingPoints'];
+    final rundownRaw = trip['itineraries'] ?? trip['rundown'] ?? trip['schedule'];
+    final vehicle = trip['vehicle'] ?? trip['transport'] ?? trip['transportation'];
+    final accommodation = trip['accommodation'] ?? trip['lodging'] ?? trip['hotel'];
+
     return Scaffold(
       backgroundColor: bgLight,
       body: CustomScrollView(
         slivers: [
-          _buildSliverAppBar(),
+          _buildSliverAppBar(imageUrls),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildTags(),
+                  _buildTags(trip),
                   const SizedBox(height: 12),
-                  _buildTitleSection(),
+                  _buildTitleSection(trip),
                   const SizedBox(height: 16),
-                  _buildOrganizerCard(),
+                  _buildOrganizerCard(trip),
                   const SizedBox(height: 16),
-                  _buildGridInfo(),
+                  _buildGridInfo(trip),
                   const SizedBox(height: 24),
                   _buildSectionTitle('Deskripsi'),
-                  _buildDescription(),
-                  const SizedBox(height: 24),
-                  _buildSectionTitle('Rundown Perjalanan'),
-                  _buildRundown(),
-                  const SizedBox(height: 24),
-                  _buildSectionTitle('Benefit yang Didapat'),
-                  _buildBenefits(),
-                  const SizedBox(height: 24),
-                  _buildSectionTitle('Titik Penjemputan'),
-                  _buildPickupPoints(),
-                  const SizedBox(height: 24),
-                  _buildSectionTitle('Kendaraan Perjalanan'),
-                  _buildTransport(),
-                  const SizedBox(height: 24),
-                  _buildSectionTitle('Penginapan Transit'),
-                  _buildAccommodation(),
-                  const SizedBox(height: 24),
-                  _buildSectionTitle('Prediksi Cuaca Bromo'),
-                  _buildWeather(),
-                  const SizedBox(height: 24),
-                  _buildReviews(),
-                  const SizedBox(height: 40), // Spasi bawah sebelum bottom bar
+                  _buildDescription(trip),
+                  if (rundownRaw != null) ...[
+                    const SizedBox(height: 24),
+                    _buildSectionTitle('Rundown Perjalanan'),
+                    _buildRundown(rundownRaw),
+                  ],
+                  if (benefits.isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    _buildSectionTitle('Benefit yang Didapat'),
+                    _buildBenefits(benefits),
+                  ],
+                  if (pickupRaw != null) ...[
+                    const SizedBox(height: 24),
+                    _buildSectionTitle('Titik Penjemputan'),
+                    _buildPickupPoints(pickupRaw),
+                  ],
+                  if (vehicle != null && vehicle.toString().isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    _buildSectionTitle('Kendaraan Perjalanan'),
+                    _buildTransport(vehicle),
+                  ],
+                  if (accommodation != null && accommodation.toString().isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    _buildSectionTitle('Penginapan Transit'),
+                    _buildAccommodation(accommodation),
+                  ],
+                  const SizedBox(height: 40),
                 ],
               ),
             ),
           ),
         ],
       ),
-      bottomNavigationBar: _buildBottomBar(),
+      bottomNavigationBar: _buildBottomBar(trip),
     );
   }
 
-  Widget _buildSliverAppBar() {
+  Widget _buildSliverAppBar(List<String> imageUrls) {
     return SliverAppBar(
       expandedHeight: 250.0,
       pinned: true,
@@ -81,38 +295,59 @@ class _DetailTripPageState extends State<DetailTripPage> {
           ),
         ),
       ),
-      actions: [
-        Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: CircleAvatar(
-            backgroundColor: primaryColor,
-            child: const Icon(Icons.person, color: Colors.white, size: 20),
-          ),
-        ),
-      ],
       flexibleSpace: FlexibleSpaceBar(
         background: Stack(
           fit: StackFit.expand,
           children: [
-            Image.network(
-              'https://indonesiajuara.asia/wp-content/uploads/2025/07/Bukit-Kingkong-Bromo-Bromo-Tour-IndonesiaJuara-Trip_11zon_11zon.webp',
-              fit: BoxFit.cover,
-            ),
-            // Indikator halaman (dots)
-            Positioned(
-              bottom: 16,
-              left: 0,
-              right: 0,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _buildDot(true),
-                  _buildDot(false),
-                  _buildDot(false),
-                  _buildDot(false),
-                ],
+            if (imageUrls.isNotEmpty)
+              PageView.builder(
+                controller: _imagePageController,
+                itemCount: imageUrls.length,
+                onPageChanged: (index) {
+                  setState(() => _currentImageIndex = index);
+                },
+                itemBuilder: (context, index) {
+                  return Image.network(
+                    imageUrls[index],
+                    headers: _authHeaders,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      color: Colors.grey.shade300,
+                      child: const Center(
+                        child: Icon(
+                          Icons.landscape_outlined,
+                          size: 48,
+                          color: Colors.grey,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              )
+            else
+              Container(
+                color: Colors.grey.shade300,
+                child: const Center(
+                  child: Icon(
+                    Icons.landscape_outlined,
+                    size: 56,
+                    color: Colors.grey,
+                  ),
+                ),
               ),
-            ),
+            if (imageUrls.length > 1)
+              Positioned(
+                bottom: 16,
+                left: 0,
+                right: 0,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(
+                    imageUrls.length,
+                    (i) => _buildDot(i == _currentImageIndex),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -125,19 +360,36 @@ class _DetailTripPageState extends State<DetailTripPage> {
       width: isActive ? 12 : 6,
       height: 6,
       decoration: BoxDecoration(
-        color: isActive ? Colors.white : Colors.white.withOpacity(0.5),
+        color: isActive ? Colors.white : Colors.white.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(3),
       ),
     );
   }
 
-  Widget _buildTags() {
-    return Row(
-      children: [
-        _buildTagChip('Pegunungan'),
-        const SizedBox(width: 8),
-        _buildTagChip('Alam Bebas'),
-      ],
+  Widget _buildTags(Map<String, dynamic> trip) {
+    final List<String> tags = [];
+    final categories = trip['categories'];
+    if (categories is List) {
+      for (final c in categories) {
+        if (c is Map && c['name'] != null) {
+          tags.add(c['name'].toString());
+        } else if (c is String) {
+          tags.add(c);
+        }
+      }
+    }
+    final category = trip['category'];
+    if (tags.isEmpty && category is Map && category['name'] != null) {
+      tags.add(category['name'].toString());
+    }
+    if (tags.isEmpty) {
+      tags.add('Open Trip');
+    }
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: tags.map(_buildTagChip).toList(),
     );
   }
 
@@ -159,49 +411,90 @@ class _DetailTripPageState extends State<DetailTripPage> {
     );
   }
 
-  Widget _buildTitleSection() {
+  Widget _buildTitleSection(Map<String, dynamic> trip) {
+    final title = trip['title']?.toString() ?? 'Paket Open Trip';
+    final rating = trip['rating']?.toString() ?? 'Baru';
+    final reviewCount = trip['reviewCount'] ?? trip['reviewsCount'] ?? 0;
+
+    final destination = trip['destination'];
+    final destName = destination is Map
+        ? (destination['name']?.toString() ?? '')
+        : (trip['destinationName']?.toString() ?? '');
+    final province = destination is Map
+        ? (destination['province']?.toString() ?? '')
+        : (trip['province']?.toString() ?? '');
+    final locationLabel = [destName, province]
+        .where((s) => s.trim().isNotEmpty)
+        .join(', ');
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Bromo Sunrise 2D1N',
-          style: TextStyle(
+        Text(
+          title,
+          style: const TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.bold,
             color: Colors.black87,
           ),
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
           children: [
-            const Icon(Icons.star, color: Colors.amber, size: 16),
-            const SizedBox(width: 4),
-            const Text(
-              '4.9',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.star, color: Colors.amber, size: 16),
+                const SizedBox(width: 4),
+                Text(
+                  rating,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  ' • ($reviewCount ulasan)',
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+              ],
             ),
-            const Text(
-              ' • (283 ulasan)',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
-            ),
-            const SizedBox(width: 12),
-            const Icon(
-              Icons.location_on_outlined,
-              color: Colors.grey,
-              size: 14,
-            ),
-            const SizedBox(width: 4),
-            const Text(
-              'Gunung Bromo (Jawa Timur)',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
-            ),
+            if (locationLabel.isNotEmpty)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.location_on_outlined,
+                    color: Colors.grey,
+                    size: 14,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    locationLabel,
+                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                ],
+              ),
           ],
         ),
       ],
     );
   }
 
-  Widget _buildOrganizerCard() {
+  Widget _buildOrganizerCard(Map<String, dynamic> trip) {
+    final bureau = trip['bureau'];
+    final bureauName = bureau is Map
+        ? (bureau['name']?.toString() ?? 'Biro Mitra')
+        : (trip['bureauName']?.toString() ?? 'Biro Mitra');
+    final isVerified = bureau is Map
+        ? (bureau['status']?.toString().toUpperCase() == 'VERIFIED' ||
+            bureau['isVerified'] == true)
+        : true;
+    final bureauRating = bureau is Map ? bureau['rating']?.toString() : null;
+
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -214,9 +507,9 @@ class _DetailTripPageState extends State<DetailTripPage> {
           CircleAvatar(
             backgroundColor: primaryColor,
             radius: 20,
-            child: const Text(
-              'AA',
-              style: TextStyle(
+            child: Text(
+              _getInitials(bureauName),
+              style: const TextStyle(
                 color: Colors.white,
                 fontWeight: FontWeight.bold,
               ),
@@ -229,67 +522,54 @@ class _DetailTripPageState extends State<DetailTripPage> {
               children: [
                 Row(
                   children: [
-                    const Text(
-                      'Arek Adventure...',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
+                    Flexible(
+                      child: Text(
+                        bureauName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.green.shade50,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.verified, color: Colors.green, size: 10),
-                          SizedBox(width: 2),
-                          Text(
-                            'Legal',
-                            style: TextStyle(
-                              color: Colors.green,
-                              fontSize: 9,
-                              fontWeight: FontWeight.bold,
+                    if (isVerified) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.green.shade50,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.verified, color: Colors.green, size: 10),
+                            SizedBox(width: 2),
+                            Text(
+                              'Legal',
+                              style: TextStyle(
+                                color: Colors.green,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 4),
-                const Row(
-                  children: [
-                    Icon(Icons.star, color: Colors.amber, size: 12),
-                    SizedBox(width: 4),
-                    Text(
-                      '4.9 (284 ulasan)',
-                      style: TextStyle(color: Colors.grey, fontSize: 11),
-                    ),
-                  ],
+                Text(
+                  bureauRating != null
+                      ? 'Rating $bureauRating • Mitra Terverifikasi'
+                      : 'Mitra Resmi Tripzy',
+                  style: const TextStyle(color: Colors.grey, fontSize: 11),
                 ),
               ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEBF4F6),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              'Lihat Profil',
-              style: TextStyle(
-                color: primaryColor,
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-              ),
             ),
           ),
         ],
@@ -297,7 +577,24 @@ class _DetailTripPageState extends State<DetailTripPage> {
     );
   }
 
-  Widget _buildGridInfo() {
+  Widget _buildGridInfo(Map<String, dynamic> trip) {
+    final departDate = _formatDate(trip['departureDate'] ?? trip['startDate']);
+    final returnDate = _formatDate(trip['returnDate'] ?? trip['endDate']);
+    final dateRange = returnDate != '-' ? '$departDate - $returnDate' : departDate;
+    final duration = trip['duration']?.toString() ??
+        (trip['durationDays'] != null ? '${trip['durationDays']} Hari' : 'Open Trip');
+    final departTime = trip['departureTime']?.toString() ?? '-';
+    final meetingTime = trip['meetingTime']?.toString();
+
+    final capacity = trip['capacity'] ?? trip['maxParticipants'] ?? trip['quota'];
+    final remaining = trip['remainingSeats'] ?? trip['availableSeats'] ?? capacity;
+    final seatText = remaining != null ? 'Sisa $remaining kursi' : 'Tersedia';
+    final capacityText = capacity != null ? 'Dari $capacity peserta' : 'Kuota terbatas';
+
+    final deadline = _formatDate(
+      trip['registrationDeadline'] ?? trip['bookingDeadline'] ?? trip['deadline'],
+    );
+
     return Column(
       children: [
         Row(
@@ -306,8 +603,8 @@ class _DetailTripPageState extends State<DetailTripPage> {
               child: _buildGridItem(
                 Icons.calendar_today_outlined,
                 'TANGGAL BERANGKAT - PULANG',
-                '12 - 13 Des 2024',
-                'Durasi 2D1N',
+                dateRange,
+                duration,
                 primaryColor,
               ),
             ),
@@ -316,8 +613,8 @@ class _DetailTripPageState extends State<DetailTripPage> {
               child: _buildGridItem(
                 Icons.access_time,
                 'JAM BERANGKAT',
-                '19:30 WIB',
-                'Kumpul 19:00 WIB',
+                departTime,
+                meetingTime != null ? 'Kumpul $meetingTime' : 'Sesuai jadwal',
                 primaryColor,
               ),
             ),
@@ -330,8 +627,8 @@ class _DetailTripPageState extends State<DetailTripPage> {
               child: _buildGridItem(
                 Icons.person_outline,
                 'SISA KUOTA',
-                'Sisa 4 kursi',
-                'Dari 32 peserta',
+                seatText,
+                capacityText,
                 accentColor,
                 true,
               ),
@@ -341,8 +638,8 @@ class _DetailTripPageState extends State<DetailTripPage> {
               child: _buildGridItem(
                 Icons.hourglass_bottom,
                 'BATAS PENDAFTARAN',
-                '10 Des 2024',
-                'Pukul 23:59 WIB',
+                deadline,
+                deadline != '-' ? 'Sebelum keberangkatan' : 'Selama kuota tersedia',
                 Colors.red,
               ),
             ),
@@ -429,8 +726,13 @@ class _DetailTripPageState extends State<DetailTripPage> {
     );
   }
 
-  Widget _buildDescription() {
+  Widget _buildDescription(Map<String, dynamic> trip) {
+    final desc = trip['description']?.toString().trim() ??
+        'Belum ada deskripsi untuk trip ini.';
+    final isLong = desc.length > 180;
+
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -440,71 +742,82 @@ class _DetailTripPageState extends State<DetailTripPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Jelajahi keindahan sunrise legendaris Gunung Bromo, lautan pasir berbisik, kawah aktif, dan bukit teletubbies savana hijau dalam paket open...',
-            style: TextStyle(fontSize: 13, color: Colors.black87, height: 1.5),
-          ),
-          const SizedBox(height: 8),
           Text(
-            'Baca Selengkapnya',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-              color: primaryColor,
+            desc,
+            maxLines: _isDescriptionExpanded ? null : 4,
+            overflow: _isDescriptionExpanded
+                ? TextOverflow.visible
+                : TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              color: Colors.black87,
+              height: 1.5,
             ),
           ),
+          if (isLong) ...[
+            const SizedBox(height: 8),
+            GestureDetector(
+              onTap: () {
+                setState(() {
+                  _isDescriptionExpanded = !_isDescriptionExpanded;
+                });
+              },
+              child: Text(
+                _isDescriptionExpanded ? 'Sembunyikan' : 'Baca Selengkapnya',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: primaryColor,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildRundown() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Jadwal tentatif open trip 2D1N',
-          style: TextStyle(fontSize: 11, color: Colors.grey),
+  Widget _buildRundown(dynamic rundownRaw) {
+    if (rundownRaw is String) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.grey.shade200),
         ),
-        const SizedBox(height: 12),
-        // Placeholder untuk gambar bagan rundown (seperti di desain)
-        Container(
-          height: 120,
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: const Color(0xFFF0F9FD),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Center(
-            child: Text(
-              'Ketuk untuk perbesar',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            ),
-          ),
+        child: Text(
+          rundownRaw,
+          style: const TextStyle(fontSize: 13, color: Colors.black87, height: 1.5),
         ),
-        const SizedBox(height: 16),
-        // Timeline List
-        _buildTimelineItem(
-          '1',
-          'Hari 1 • Penjemputan & Transit',
-          '19:00 - 23:00 WIB: Penjemputan di meeting point Surabaya & Malang, perjalanan malam menuju Tosari rest lodge.',
-          true,
-        ),
-        _buildTimelineItem(
-          '2',
-          'Hari 2 • Eksplorasi Bromo & Pulang',
-          '03:00 - 15:00 WIB: Sunrise Bukit Penanjakan, Kawah Bromo, Pasir Berbisik, Savana Teletubbies, kembali ke meeting point asal.',
-          false,
-        ),
-      ],
-    );
+      );
+    }
+
+    if (rundownRaw is List && rundownRaw.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: List.generate(rundownRaw.length, (i) {
+          final item = rundownRaw[i];
+          final isLast = i == rundownRaw.length - 1;
+          if (item is Map) {
+            final title = (item['title'] ?? 'Hari ${item['day'] ?? i + 1}').toString();
+            final desc = (item['description'] ?? item['activity'] ?? '').toString();
+            return _buildTimelineItem('${i + 1}', title, desc, !isLast);
+          }
+          return _buildTimelineItem('${i + 1}', 'Agenda ${i + 1}', item.toString(), !isLast);
+        }),
+      );
+    }
+
+    return const SizedBox.shrink();
   }
 
   Widget _buildTimelineItem(
     String number,
     String title,
     String desc,
-    bool isLast,
+    bool hasLine,
   ) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -519,7 +832,7 @@ class _DetailTripPageState extends State<DetailTripPage> {
                 style: const TextStyle(color: Colors.white, fontSize: 12),
               ),
             ),
-            if (isLast)
+            if (hasLine)
               Container(
                 width: 2,
                 height: 50,
@@ -557,17 +870,7 @@ class _DetailTripPageState extends State<DetailTripPage> {
     );
   }
 
-  Widget _buildBenefits() {
-    final benefits = [
-      'Tiket masuk resmi TNBTS (Wisatawan Domestik)',
-      'Jeep Bromo 4x4 kapasitas maks 6 orang',
-      'Makan 3x (1x makan malam, 1x sarapan, 1x makan siang)',
-      'Air mineral 600ml & masker penutup debu pasir',
-      'Tour leader ramah & pemandu lokal bersertifikasi',
-      'Dokumentasi foto (kamera mirrorless & file Google Drive)',
-      'P3K standar & asuransi perjalanan wisata',
-    ];
-
+  Widget _buildBenefits(List<String> benefits) {
     return Column(
       children: benefits.map((b) {
         return Padding(
@@ -598,31 +901,44 @@ class _DetailTripPageState extends State<DetailTripPage> {
     );
   }
 
-  Widget _buildPickupPoints() {
-    return Column(
-      children: [
-        _buildPickupCard(
-          Icons.directions_bus_outlined,
-          'Terminal Purabaya (Bungurasih)',
-          'Area Parkir Depan Indomaret Point',
-          'Pukul 19:30 WIB',
-        ),
-        const SizedBox(height: 12),
-        _buildPickupCard(
-          Icons.train_outlined,
-          'Stasiun Malang Kota Baru',
-          'Pintu Timur (Depan Monumen Juang)',
-          'Pukul 21:00 WIB',
-        ),
-        const SizedBox(height: 12),
-        _buildPickupCard(
-          Icons.local_parking_outlined,
-          'Rest Area Karanglo Singosari',
-          'Dekat Gerbang Tol Malang',
-          'Pukul 21:45 WIB',
-        ),
-      ],
-    );
+  Widget _buildPickupPoints(dynamic pickupRaw) {
+    if (pickupRaw is String) {
+      return _buildPickupCard(
+        Icons.location_on_outlined,
+        pickupRaw,
+        'Titik kumpul peserta',
+        'Sesuai jadwal',
+      );
+    }
+
+    if (pickupRaw is List && pickupRaw.isNotEmpty) {
+      return Column(
+        children: pickupRaw.map((p) {
+          if (p is Map) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _buildPickupCard(
+                Icons.location_on_outlined,
+                (p['name'] ?? p['location'] ?? 'Titik Jemput').toString(),
+                (p['address'] ?? p['note'] ?? '').toString(),
+                (p['time'] ?? 'Sesuai jadwal').toString(),
+              ),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _buildPickupCard(
+              Icons.location_on_outlined,
+              p.toString(),
+              'Titik kumpul peserta',
+              'Sesuai jadwal',
+            ),
+          );
+        }).toList(),
+      );
+    }
+
+    return const SizedBox.shrink();
   }
 
   Widget _buildPickupCard(
@@ -661,11 +977,13 @@ class _DetailTripPageState extends State<DetailTripPage> {
                     fontSize: 13,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
                   time,
@@ -678,386 +996,48 @@ class _DetailTripPageState extends State<DetailTripPage> {
               ],
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEBF4F6),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                Text(
-                  'Peta',
-                  style: TextStyle(
-                    color: primaryColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Icon(Icons.open_in_new, color: primaryColor, size: 12),
-              ],
-            ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildTransport() {
+  Widget _buildTransport(dynamic vehicle) {
+    final name = vehicle is Map
+        ? (vehicle['name'] ?? vehicle['type'] ?? 'Armada Wisata').toString()
+        : vehicle.toString();
+    final desc = vehicle is Map ? (vehicle['description'] ?? '').toString() : '';
+
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.grey.shade200),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.network(
-              'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?q=80&w=600&auto=format&fit=crop', // Gambar bus
-              height: 140,
-              width: double.infinity,
-              fit: BoxFit.cover,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Bus Besar + Legrest',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEBF4F6),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'Format 2-2',
-                  style: TextStyle(
-                    fontSize: 10,
-                    color: Colors.black54,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Kapasitas 32 Penumpang • AC Dingin • Port USB Charger\n• Selimut & Bantal Bersih',
-            style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEBF4F6),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.chat_bubble_outline, color: primaryColor, size: 16),
-                const SizedBox(width: 8),
-                Text(
-                  'Tanya Ketersediaan Kursi',
-                  style: TextStyle(
-                    color: primaryColor,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAccommodation() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.network(
-              'https://images.unsplash.com/photo-1590490360182-c33d57733427?q=80&w=600&auto=format&fit=crop', // Gambar kamar
-              height: 140,
-              width: double.infinity,
-              fit: BoxFit.cover,
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'Bromo Sunrise Lodge / Homestay Tosari',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Kamar transit istirahat & bersih-bersih sebelum naik jeep 4x4, water heater (air hangat), sajian teh & kopi hangat, WIFI gratis.',
-            style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWeather() {
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _buildWeatherCard(
-                '12 Des (H-0)',
-                Icons.wb_sunny_outlined,
-                '14° - 21°C',
-                'Hujan: 15%',
-                Colors.white,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _buildWeatherCard(
-                '13 Des (Sunrise)',
-                Icons.ac_unit,
-                '6° - 16°C',
-                'Cerah Berawan (10%)',
-                const Color(0xFFEBF4F6),
-                true,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _buildWeatherCard(
-                '14 Des',
-                Icons.cloud_outlined,
-                '13° - 20°C',
-                'Hujan: 25%',
-                Colors.white,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFEBF4F6),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.info_outline, color: primaryColor, size: 18),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Saran: Suhu dini hari di Penanjakan bisa mencapai 6°C. Wajib membawa jaket tebal/windbreaker, kupluk rajut, sarung tangan, serta jas hujan cadangan.',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Colors.black87,
-                    height: 1.4,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildWeatherCard(
-    String date,
-    IconData icon,
-    String temp,
-    String status,
-    Color bgColor, [
-    bool isHighlight = false,
-  ]) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isHighlight
-              ? primaryColor.withOpacity(0.3)
-              : Colors.grey.shade200,
-        ),
-      ),
-      child: Column(
-        children: [
-          Text(
-            date,
-            style: TextStyle(
-              fontSize: 10,
-              color: isHighlight ? primaryColor : Colors.grey,
-              fontWeight: isHighlight ? FontWeight.bold : FontWeight.normal,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Icon(
-            icon,
-            color: isHighlight ? primaryColor : Colors.amber,
-            size: 24,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            temp,
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            status,
-            style: TextStyle(
-              fontSize: 9,
-              color: isHighlight ? primaryColor : Colors.grey,
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReviews() {
-    return Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Row(
+          Icon(Icons.directions_bus_outlined, color: primaryColor, size: 28),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Ulasan ',
-                  style: TextStyle(
-                    fontSize: 16,
+                  name,
+                  style: const TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: Colors.black87,
-                  ),
-                ),
-                Icon(Icons.star, color: Colors.black87, size: 14),
-                Text(
-                  ' 4.9 (283)',
-                  style: TextStyle(
                     fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
                   ),
                 ),
+                if (desc.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    desc,
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
               ],
-            ),
-            Text(
-              'Lihat semua (283) >',
-              style: TextStyle(
-                color: primaryColor,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        _buildReviewItem(
-          'DP',
-          'Dinda Pratiwi',
-          'Trip 20 Nov 2024',
-          'Seru banget! Tour leader Mas Danang komunikatif, jeepnya nyaman, dan spot fotonya dapet angle terbaik tanpa desak-desakan.',
-        ),
-        const SizedBox(height: 12),
-        _buildReviewItem(
-          'BS',
-          'Budi Santoso',
-          'Trip 15 Nov 2024',
-          'Pertama kali solo trip ikut open-trip Tripzy. Rombongannya asik dan tepat waktu. Fasilitas sesuai yang dijanjikan.',
-        ),
-      ],
-    );
-  }
-
-  Widget _buildReviewItem(
-    String initials,
-    String name,
-    String date,
-    String comment,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                backgroundColor: const Color(0xFFEBF4F6),
-                radius: 16,
-                child: Text(
-                  initials,
-                  style: TextStyle(
-                    color: primaryColor,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                      ),
-                    ),
-                    Text(
-                      date,
-                      style: const TextStyle(fontSize: 10, color: Colors.grey),
-                    ),
-                  ],
-                ),
-              ),
-              Row(
-                children: List.generate(
-                  5,
-                  (index) =>
-                      const Icon(Icons.star, color: Colors.amber, size: 12),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '"$comment"',
-            style: const TextStyle(
-              fontSize: 12,
-              color: Colors.black54,
-              height: 1.4,
             ),
           ),
         ],
@@ -1065,7 +1045,54 @@ class _DetailTripPageState extends State<DetailTripPage> {
     );
   }
 
-  Widget _buildBottomBar() {
+  Widget _buildAccommodation(dynamic accommodation) {
+    final name = accommodation is Map
+        ? (accommodation['name'] ?? 'Penginapan Transit').toString()
+        : accommodation.toString();
+    final desc = accommodation is Map
+        ? (accommodation['description'] ?? '').toString()
+        : '';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.hotel_outlined, color: primaryColor, size: 28),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                if (desc.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    desc,
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomBar(Map<String, dynamic> trip) {
+    final price = _formatRupiah(trip['price']);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1095,7 +1122,7 @@ class _DetailTripPageState extends State<DetailTripPage> {
                     style: const TextStyle(color: Colors.black87),
                     children: [
                       TextSpan(
-                        text: 'Rp 450.000',
+                        text: price,
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
@@ -1113,7 +1140,11 @@ class _DetailTripPageState extends State<DetailTripPage> {
             ),
             ElevatedButton(
               onPressed: () {
-                Navigator.pushNamed(context, '/booking_trip');
+                Navigator.pushNamed(
+                  context,
+                  '/booking_trip',
+                  arguments: trip,
+                );
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: primaryColor,

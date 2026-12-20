@@ -26,7 +26,7 @@ class AuthService {
         },
       );
     } on DioException catch (e) {
-      throw _extractError(e);
+      throw _extractError(e, 'Gagal mendaftar akun');
     }
   }
 
@@ -43,7 +43,64 @@ class AuthService {
       );
       return data;
     } on DioException catch (e) {
-      throw _extractError(e);
+      throw _extractError(e, 'Gagal login');
+    }
+  }
+
+  Future<String> forgotPassword(String email) async {
+    try {
+      final res = await _client.dio.post(
+        '/auth/forgot-password',
+        data: {'email': email.trim().toLowerCase()},
+      );
+      return res.data['message']?.toString() ??
+          'Jika email terdaftar, kode OTP telah dikirim ke email Anda.';
+    } on DioException catch (e) {
+      throw _extractError(e, 'Gagal mengirim kode OTP');
+    }
+  }
+
+  Future<String> resetPassword({
+    required String email,
+    required String otp,
+    required String newPassword,
+    required String confirmNewPassword,
+  }) async {
+    try {
+      final res = await _client.dio.patch(
+        '/auth/reset-password',
+        data: {
+          'email': email.trim().toLowerCase(),
+          'otp': otp.trim(),
+          'newPassword': newPassword,
+          'confirmNewPassword': confirmNewPassword,
+        },
+      );
+      return res.data['message']?.toString() ??
+          'Kata sandi berhasil diperbarui. Silakan login kembali.';
+    } on DioException catch (e) {
+      throw _extractError(e, 'Gagal mengatur ulang kata sandi');
+    }
+  }
+
+  Future<String> changePassword({
+    required String oldPassword,
+    required String newPassword,
+    required String confirmNewPassword,
+  }) async {
+    try {
+      final res = await _client.dio.patch(
+        '/auth/change-password',
+        data: {
+          'oldPassword': oldPassword,
+          'newPassword': newPassword,
+          'confirmNewPassword': confirmNewPassword,
+        },
+      );
+      return res.data['message']?.toString() ??
+          'Password berhasil diubah. Silakan login kembali.';
+    } on DioException catch (e) {
+      throw _extractError(e, 'Gagal mengganti password');
     }
   }
 
@@ -52,7 +109,7 @@ class AuthService {
       final response = await _client.dio.get('/users/me');
       return JsonMap.from(response.data['data']);
     } on DioException catch (e) {
-      throw _extractError(e);
+      throw _extractError(e, 'Gagal memuat profil pengguna');
     }
   }
 
@@ -65,7 +122,7 @@ class AuthService {
       if (e.response?.statusCode == 403 || e.response?.statusCode == 404) {
         return null;
       }
-      throw _extractError(e);
+      throw _extractError(e, 'Gagal memuat data biro');
     }
   }
 
@@ -85,7 +142,10 @@ class AuthService {
     }
   }
 
-  String _extractError(DioException e) {
+  String _extractError(
+    DioException e, [
+    String fallback = 'Terjadi kesalahan koneksi ke server',
+  ]) {
     final resData = e.response?.data;
     if (resData is Map) {
       final errors = resData['errors'];
@@ -98,6 +158,6 @@ class AuthService {
       if (msg is List) return msg.join(', ');
       if (msg is String) return msg;
     }
-    return 'Terjadi kesalahan koneksi ke server';
+    return fallback;
   }
 }

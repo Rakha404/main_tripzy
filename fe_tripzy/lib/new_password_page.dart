@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'services/auth_service.dart';
 
 class NewPasswordPage extends StatefulWidget {
   const NewPasswordPage({super.key});
@@ -10,9 +11,97 @@ class NewPasswordPage extends StatefulWidget {
 class _NewPasswordPageState extends State<NewPasswordPage> {
   final Color primaryColor = const Color(0xFF00647B);
 
-  // State untuk visibilitas kata sandi
+  final AuthService _authService = AuthService();
+  final _newPassCtrl = TextEditingController();
+  final _confirmPassCtrl = TextEditingController();
+
   bool _obscureNewPassword = true;
   bool _obscureConfirmPassword = true;
+  bool _isLoading = false;
+
+  String _email = '';
+  String _otp = '';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final args = ModalRoute.of(context)?.settings.arguments;
+    if (args is Map) {
+      _email = args['email']?.toString() ?? '';
+      _otp = args['otp']?.toString() ?? '';
+    }
+  }
+
+  @override
+  void dispose() {
+    _newPassCtrl.dispose();
+    _confirmPassCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _hasMinLength => _newPassCtrl.text.length >= 8;
+  bool get _hasUpperAndLower =>
+      RegExp(r'[A-Z]').hasMatch(_newPassCtrl.text) &&
+      RegExp(r'[a-z]').hasMatch(_newPassCtrl.text);
+  bool get _hasDigitOrSymbol =>
+      RegExp(r'[0-9\W]').hasMatch(_newPassCtrl.text);
+
+  Future<void> _handleResetPassword() async {
+    final newPass = _newPassCtrl.text;
+    final confirmPass = _confirmPassCtrl.text;
+
+    if (_email.isEmpty || _otp.length != 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Data email/OTP tidak lengkap. Ulangi dari Lupa Password.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    if (!_hasMinLength || !_hasUpperAndLower || !_hasDigitOrSymbol) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Kata sandi baru belum memenuhi semua kriteria keamanan.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    if (newPass != confirmPass) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Konfirmasi kata sandi tidak cocok.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      final message = await _authService.resetPassword(
+        email: _email,
+        otp: _otp,
+        newPassword: newPass,
+        confirmNewPassword: confirmPass,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: Colors.green),
+      );
+      Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -27,7 +116,11 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
         ),
         title: const Text(
           'Kata Sandi Baru',
-          style: TextStyle(color: Colors.black, fontSize: 16, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: Colors.black,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         centerTitle: true,
       ),
@@ -36,7 +129,6 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Ikon Perisai (Keamanan)
             Center(
               child: Container(
                 padding: const EdgeInsets.all(20),
@@ -52,8 +144,6 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
               ),
             ),
             const SizedBox(height: 24),
-            
-            // Judul
             const Center(
               child: Text(
                 'Buat Kata Sandi Baru',
@@ -65,25 +155,23 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
               ),
             ),
             const SizedBox(height: 12),
-            
-            // Subjudul
             const Center(
               child: Text(
-                'Kata sandi baru Anda harus berbeda dari kata sandi yang digunakan sebelumnya.',
+                'Kata sandi baru Anda harus kuat dan berbeda dari kata sandi sebelumnya.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 14, color: Colors.black54),
               ),
             ),
             const SizedBox(height: 32),
-
-            // Input Kata Sandi Baru
             const Text(
               'Kata Sandi Baru',
               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
             ),
             const SizedBox(height: 8),
             TextFormField(
+              controller: _newPassCtrl,
               obscureText: _obscureNewPassword,
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 hintText: 'Masukkan kata sandi baru',
                 hintStyle: const TextStyle(color: Colors.grey, fontSize: 14),
@@ -114,21 +202,23 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
               ),
             ),
             const SizedBox(height: 16),
-
-            // Indikator Validasi Kata Sandi (Mockup Desain)
-            _buildValidationCheck('Minimal 8 karakter', true),
-            _buildValidationCheck('Mengandung huruf besar & kecil', true),
-            _buildValidationCheck('Mengandung angka atau simbol', false), // Contoh belum terpenuhi
-            
+            _buildValidationCheck('Minimal 8 karakter', _hasMinLength),
+            _buildValidationCheck(
+              'Mengandung huruf besar & kecil',
+              _hasUpperAndLower,
+            ),
+            _buildValidationCheck(
+              'Mengandung angka atau simbol',
+              _hasDigitOrSymbol,
+            ),
             const SizedBox(height: 24),
-
-            // Input Konfirmasi Kata Sandi Baru
             const Text(
               'Konfirmasi Kata Sandi Baru',
               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
             ),
             const SizedBox(height: 8),
             TextFormField(
+              controller: _confirmPassCtrl,
               obscureText: _obscureConfirmPassword,
               decoration: InputDecoration(
                 hintText: 'Ulangi kata sandi baru',
@@ -136,7 +226,9 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
                 prefixIcon: const Icon(Icons.lock_outline),
                 suffixIcon: IconButton(
                   icon: Icon(
-                    _obscureConfirmPassword ? Icons.visibility_off : Icons.visibility,
+                    _obscureConfirmPassword
+                        ? Icons.visibility_off
+                        : Icons.visibility,
                     color: Colors.grey,
                   ),
                   onPressed: () {
@@ -160,37 +252,42 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
               ),
             ),
             const SizedBox(height: 32),
-
-            // Tombol Simpan Kata Sandi Baru
             SizedBox(
               width: double.infinity,
               height: 50,
               child: ElevatedButton(
-                onPressed: () {
-                  // Navigasi ke Halaman Sukses Ubah Password atau kembali ke Login
-                  Navigator.pushNamed(context, '/success_password');
-                },
+                onPressed: _isLoading ? null : _handleResetPassword,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primaryColor,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      'Simpan Kata Sandi Baru',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
+                child: _isLoading
+                    ? const SizedBox(
+                        height: 22,
+                        width: 22,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2.5,
+                        ),
+                      )
+                    : const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            'Simpan Kata Sandi Baru',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                          SizedBox(width: 8),
+                          Icon(Icons.check_circle_outline,
+                              color: Colors.white, size: 20),
+                        ],
                       ),
-                    ),
-                    SizedBox(width: 8),
-                    Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
-                  ],
-                ),
               ),
             ),
           ],
@@ -199,7 +296,6 @@ class _NewPasswordPageState extends State<NewPasswordPage> {
     );
   }
 
-  // Widget helper untuk checklist validasi sandi
   Widget _buildValidationCheck(String text, bool isValid) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8.0),

@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'services/auth_service.dart';
 
 class OtpPage extends StatefulWidget {
   const OtpPage({super.key});
@@ -12,57 +14,134 @@ class _OtpPageState extends State<OtpPage> {
   final Color primaryColor = const Color(0xFF00647B);
   final Color accentColor = const Color(0xFFD35400);
 
-  // FocusNode untuk mengatur perpindahan otomatis antar kotak input
-  final FocusNode _focusNode1 = FocusNode();
-  final FocusNode _focusNode2 = FocusNode();
-  final FocusNode _focusNode3 = FocusNode();
-  final FocusNode _focusNode4 = FocusNode();
+  final AuthService _authService = AuthService();
+
+  final List<TextEditingController> _controllers =
+      List.generate(6, (_) => TextEditingController());
+  final List<FocusNode> _focusNodes = List.generate(6, (_) => FocusNode());
+
+  String _email = '';
+  int _secondsLeft = 60;
+  Timer? _timer;
+  bool _isResending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _startTimer();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final arg = ModalRoute.of(context)?.settings.arguments;
+    if (arg is String && arg.isNotEmpty) {
+      _email = arg;
+    }
+  }
 
   @override
   void dispose() {
-    _focusNode1.dispose();
-    _focusNode2.dispose();
-    _focusNode3.dispose();
-    _focusNode4.dispose();
+    _timer?.cancel();
+    for (final c in _controllers) {
+      c.dispose();
+    }
+    for (final f in _focusNodes) {
+      f.dispose();
+    }
     super.dispose();
   }
 
-  // Widget helper untuk membuat kotak input OTP
-  Widget _buildOtpBox(FocusNode currentFocus, FocusNode? nextFocus) {
+  void _startTimer() {
+    _timer?.cancel();
+    setState(() => _secondsLeft = 60);
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_secondsLeft <= 1) {
+        timer.cancel();
+        if (mounted) setState(() => _secondsLeft = 0);
+      } else {
+        if (mounted) setState(() => _secondsLeft--);
+      }
+    });
+  }
+
+  String get _otpCode => _controllers.map((c) => c.text.trim()).join();
+
+  Future<void> _handleResend() async {
+    if (_email.isEmpty || _secondsLeft > 0 || _isResending) return;
+    setState(() => _isResending = true);
+    try {
+      final msg = await _authService.forgotPassword(_email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.green),
+      );
+      _startTimer();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString()), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isResending = false);
+    }
+  }
+
+  void _handleContinue() {
+    final otp = _otpCode;
+    if (otp.length != 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Masukkan 6 digit kode OTP secara lengkap'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    Navigator.pushNamed(
+      context,
+      '/new_password',
+      arguments: {'email': _email, 'otp': otp},
+    );
+  }
+
+  Widget _buildOtpBox(int index) {
     return SizedBox(
-      width: 60,
-      height: 60,
+      width: 46,
+      height: 54,
       child: TextFormField(
-        focusNode: currentFocus,
-        autofocus: currentFocus == _focusNode1, // Auto fokus di kotak pertama
+        controller: _controllers[index],
+        focusNode: _focusNodes[index],
+        autofocus: index == 0,
         textAlign: TextAlign.center,
         keyboardType: TextInputType.number,
-        maxLength: 1, // Maksimal 1 karakter per kotak
-        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+        maxLength: 1,
+        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
         inputFormatters: [FilteringTextInputFormatter.digitsOnly],
         decoration: InputDecoration(
-          counterText: "", // Menyembunyikan teks indikator maxLength (0/1)
+          counterText: '',
           filled: true,
           fillColor: Colors.white,
+          contentPadding: EdgeInsets.zero,
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(color: Colors.grey.shade300),
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(color: Colors.grey.shade300),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
             borderSide: BorderSide(color: primaryColor, width: 2),
           ),
         ),
         onChanged: (value) {
-          if (value.isNotEmpty && nextFocus != null) {
-            // Pindah ke kotak selanjutnya jika sudah diisi
-            FocusScope.of(context).requestFocus(nextFocus);
-          } else if (value.isEmpty) {
-            // Jika dihapus, tetap di kotak saat ini (bisa dimodifikasi untuk mundur)
+          if (value.isNotEmpty && index < 5) {
+            FocusScope.of(context).requestFocus(_focusNodes[index + 1]);
+          } else if (value.isEmpty && index > 0) {
+            FocusScope.of(context).requestFocus(_focusNodes[index - 1]);
           }
         },
       ),
@@ -71,6 +150,9 @@ class _OtpPageState extends State<OtpPage> {
 
   @override
   Widget build(BuildContext context) {
+    final formattedTime =
+        '00:${_secondsLeft.toString().padLeft(2, '0')}';
+
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
@@ -82,7 +164,11 @@ class _OtpPageState extends State<OtpPage> {
         ),
         title: const Text(
           'Verifikasi OTP',
-          style: TextStyle(color: Colors.black, fontSize: 16, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: Colors.black,
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         centerTitle: true,
       ),
@@ -91,7 +177,6 @@ class _OtpPageState extends State<OtpPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Ikon Email
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
@@ -105,8 +190,6 @@ class _OtpPageState extends State<OtpPage> {
               ),
             ),
             const SizedBox(height: 24),
-            
-            // Judul
             const Text(
               'Verifikasi Kode OTP',
               style: TextStyle(
@@ -116,64 +199,66 @@ class _OtpPageState extends State<OtpPage> {
               ),
             ),
             const SizedBox(height: 12),
-            
-            // Subjudul
             RichText(
               textAlign: TextAlign.center,
-              text: const TextSpan(
-                style: TextStyle(fontSize: 14, color: Colors.black54, height: 1.5),
+              text: TextSpan(
+                style: const TextStyle(
+                  fontSize: 14,
+                  color: Colors.black54,
+                  height: 1.5,
+                ),
                 children: [
-                  TextSpan(text: 'Kode OTP telah dikirimkan ke '),
+                  const TextSpan(text: 'Kode OTP 6 digit telah dikirim ke '),
                   TextSpan(
-                    text: 'user@email.com\n', // Nantinya bisa dinamis dari variabel
-                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black87),
+                    text: _email.isNotEmpty ? '$_email\n' : 'email Anda\n',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87,
+                    ),
                   ),
-                  TextSpan(text: 'Buka email Anda untuk melihatnya.'),
+                  const TextSpan(text: 'Cek kotak masuk atau folder spam.'),
                 ],
               ),
             ),
             const SizedBox(height: 32),
-
-            // Baris Input OTP
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _buildOtpBox(_focusNode1, _focusNode2),
-                _buildOtpBox(_focusNode2, _focusNode3),
-                _buildOtpBox(_focusNode3, _focusNode4),
-                _buildOtpBox(_focusNode4, null), // Kotak terakhir tidak punya nextFocus
-              ],
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: List.generate(6, _buildOtpBox),
             ),
             const SizedBox(height: 32),
-
-            // Indikator Kirim Ulang
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Text(
-                  'Kirim ulang kode dalam ',
-                  style: TextStyle(color: Colors.black54),
-                ),
-                Text(
-                  '00:52', // Timer statis untuk UI, bisa dibuat dinamis menggunakan Timer
-                  style: TextStyle(
-                    color: accentColor,
-                    fontWeight: FontWeight.bold,
+            _secondsLeft > 0
+                ? Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Text(
+                        'Kirim ulang kode dalam ',
+                        style: TextStyle(color: Colors.black54),
+                      ),
+                      Text(
+                        formattedTime,
+                        style: TextStyle(
+                          color: accentColor,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  )
+                : TextButton(
+                    onPressed: _isResending ? null : _handleResend,
+                    child: Text(
+                      _isResending ? 'Mengirim ulang...' : 'Kirim Ulang Kode OTP',
+                      style: TextStyle(
+                        color: primaryColor,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
             const SizedBox(height: 32),
-
-            // Tombol Verifikasi & Lanjutkan
             SizedBox(
               width: double.infinity,
               height: 50,
               child: ElevatedButton(
-                onPressed: () {
-                  // Navigasi ke halaman Verifikasi OTP (jika ada proses loading) atau New Password
-                  Navigator.pushNamed(context, '/verifikasi_otp');
-                },
+                onPressed: _handleContinue,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primaryColor,
                   shape: RoundedRectangleBorder(
@@ -184,7 +269,7 @@ class _OtpPageState extends State<OtpPage> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      'Verifikasi & Lanjutkan',
+                      'Lanjutkan',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,

@@ -1,9 +1,9 @@
 // lib/pages.dart
 export 'login_page.dart';
 export 'register_page.dart';
-export 'forgot_password.dart';
+export 'forgot_password_page.dart';
 export 'otp_page.dart';
-export 'new_password.dart';
+export 'new_password_page.dart';
 export 'dashboard.dart';
 export 'request_trip_page.dart';
 export 'notifikasi.dart';
